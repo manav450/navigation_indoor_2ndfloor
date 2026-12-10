@@ -1,0 +1,20 @@
+{
+  "name": "second-floor-indoor-wayfinding",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "node scripts/build-graph.mjs && vite build && node scripts/build-sw.mjs",
+    "preview": "vite preview",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "html5-qrcode": "^2.3.8",
+    "jszip": "^3.10.1",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "vite": "^6.4.1"
+  }
+}
