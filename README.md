@@ -16,10 +16,11 @@ The app opens with a clearly labelled sample route from **Main Entrance (co-loca
 
 ## Offline and location behaviour
 
-- **Offline:** install/open the production app once while online so its service worker can cache the app shell, floor plan, graph, styles, and QR libraries. After that, route search, map, saved checkpoint, and QR-code generation work offline. `npm run dev` is for development and does not register the production service worker; use `npm run build` and `npm run preview` to test the installable/offline build. Camera QR scanning needs browser camera permission and a secure origin (HTTPS, or localhost); the camera can work without internet once the app is installed and available offline.
+- **Offline:** install/open the production app once while online so its service worker can cache the app shell, floor plan, graph, Wi-Fi fingerprints, styles, and QR libraries. After that, route search, map, saved checkpoint, and QR-code generation work offline. `npm run dev` is for development and does not register the production service worker; use `npm run build` and `npm run preview` to test the installable/offline build. Camera QR scanning needs browser camera permission and a secure origin (HTTPS, or localhost); the camera can work without internet once the app is installed and available offline.
 - **QR location:** scans can confirm IDs registered in this floor's graph (`MAIN_ENTRANCE`, `J01`–`J22`, and `R01`–`R73`), in plain-ID or JSON form. The entrance is co-located at J01 per the user's instruction, linked by a zero-distance edge, and flagged for on-site verification. In the interface, place IDs are shown as r1–r73 to match the supplied node table.
+- **Wi-Fi location:** on Android, one-shot and continuous foreground modes compare detected BSSID/RSSI values with the saved junction fingerprints. Continuous mode scans about every 30 seconds while enabled, pauses while the app is backgrounded, and requires two consistent confident matches before changing the current point. Android may throttle scans, and weak or ambiguous results leave the current point unchanged. The supplied spreadsheet has readings for 16 junctions. J07, J14, and J17–J20 have no readings yet and cannot be identified by Wi-Fi until they are calibrated.
 - **Same-laptop QR demo:** open **QR Studio**, generate the ZIP, extract it, then choose **Scan a junction QR → Choose a QR image** and select `MAIN_ENTRANCE-main-entrance.png` (or any registered PNG). This scans the image file, so you do not need another device or a webcam for the demo.
-- **Live tracking:** there is no continuous live positioning hardware in this prototype. A QR scan gives a single checkpoint; use the manual update or scan another junction QR to refresh. BLE positioning could be integrated later through the positioning-provider interface.
+- **Live tracking:** there is no continuous live positioning hardware in this prototype. Wi-Fi scans give a single fingerprint-based estimate and QR scans give a single checkpoint; scan again or use manual selection to refresh your location.
 
 ## What works
 
@@ -29,9 +30,10 @@ The app opens with a clearly labelled sample route from **Main Entrance (co-loca
 - Directions generated from the selected blue-path route.
 - Changing the starting point or destination keeps the app on setup until **Navigate** is selected; identical endpoints show a warning and cannot be launched.
 - Camera QR scanning of registered location IDs or JSON payloads; invalid and wrong-floor codes are rejected.
+- Android Wi-Fi RSSI fingerprint matching and optional foreground tracking, with ambiguous or weak matches rejected instead of changing the current location.
 - QR image-file scanning for laptop demos where the QR is displayed on the same screen as the app.
 - Grouped manual checkpoint selection for rooms, stairs, washrooms, and junctions; local persistence; and QR-pack generation for all 96 graph locations.
-- A positioning-provider interface that can be replaced by a future BLE provider. QR/manual checkpoints do not claim continuous tracking.
+- A positioning-provider interface for QR, manual, and Wi-Fi location updates.
 
 To scan with a phone camera, serve the app from **HTTPS** (camera access is restricted by browsers to secure contexts); `localhost` is also allowed during local development. If camera access is unavailable, use manual location selection.
 
@@ -47,10 +49,12 @@ The user selected J01 as the Main Entrance location. `MAIN_ENTRANCE` is included
 
 - `src/main.js` — screen composition and app interactions.
 - `src/navigation.js` — graph validation, blue-path A* routing, destination search, and directions.
-- `src/positioning.js` — checkpoint positioning interface for future indoor providers.
+- `src/positioning.js` — checkpoint positioning interface for QR, manual, and Wi-Fi location updates.
+- `src/wifi-positioning.js` and `src/data/wifi-fingerprints.json` — RSSI fingerprint matching logic and junction calibration data.
 - `src/qr-scanner.js`, `src/qr-generator.js`, and `src/location-code.js` — QR scanning, payload validation, and QR ZIP generation.
 - `src/map.js` — floor-plan overlay and map zoom/pan.
 - `src/data/hospital-second-floor.json` — generated updated node/edge graph and embedded blue-path mask.
 - `src/data/walkable-path-mask.json` — source centerline data extracted from the map's blue corridors.
 - `scripts/build-graph.mjs` — source transcription and graph JSON generator.
 - `tests/navigation.test.js` — focused route, search, graph, and QR tests.
+- `tests/wifi-positioning.test.js` — Wi-Fi matching and confidence tests.

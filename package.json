@@ -10,11 +10,14 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
     "html5-qrcode": "^2.3.8",
     "jszip": "^3.10.1",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.1.1",
     "vite": "^6.4.1"
   }
 }

@@ -5,10 +5,16 @@ import {
   findRoute,
   searchDestinations,
 } from "./navigation.js";
-import { QrCheckpointPositioningProvider } from "./positioning.js";
+import { CheckpointPositioningProvider } from "./positioning.js";
 import { loadSavedState, saveState } from "./storage.js";
 import { renderMap, setupMapControls } from "./map.js";
+import {
+  matchWifiFingerprint,
+  WifiMatchStabilizer,
+} from "./wifi-positioning.js";
+import wifiFingerprints from "./data/wifi-fingerprints.json";
 import brandLogoUrl from "./assets/vaidyamritam-navigo-logo.png";
+import { registerPlugin } from "@capacitor/core";
 import "./styles.css";
 
 const app = document.querySelector("#app");
@@ -16,27 +22,234 @@ const modalRoot = document.querySelector("#modal-root");
 const toastRoot = document.querySelector("#toast-root");
 const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
 const state = loadSavedState(graph);
-const positioning = new QrCheckpointPositioningProvider();
-import { registerPlugin } from "@capacitor/core";
+const positioning = new CheckpointPositioningProvider();
 
 const WifiScanner = registerPlugin("WifiScanner");
+const WIFI_SCAN_INTERVAL_MS = 30_000;
+const wifiMatchStabilizer = new WifiMatchStabilizer();
 let wifiScanDebugOutput = "";
 let wifiScanBusy = false;
+let wifiTrackingEnabled = false;
+let wifiTrackingTimeout = null;
+let wifiScanOnResumeRequested = false;
+let wifiTrackingStatus = "Wi-Fi tracking is off.";
 
-async function runTestWifiScan() {
-  if (wifiScanBusy) return;
+function updateWifiTrackingControls() {
+  document
+    .querySelectorAll('[data-action="toggle-wifi-tracking"]')
+    .forEach((button) => {
+      button.textContent = wifiTrackingEnabled
+        ? "Stop Wi-Fi tracking"
+        : "Start Wi-Fi tracking";
+      button.setAttribute("aria-pressed", String(wifiTrackingEnabled));
+    });
+
+  const locateButton = document.querySelector('[data-action="locate-wifi"]');
+  if (locateButton) {
+    locateButton.disabled = wifiScanBusy;
+    locateButton.textContent = wifiScanBusy
+      ? "Scanning..."
+      : "Update location once";
+  }
+
+  document
+    .querySelectorAll("[data-wifi-tracking-status]")
+    .forEach((element) => {
+      element.textContent = wifiTrackingStatus;
+    });
+}
+
+function setWifiTrackingStatus(message) {
+  wifiTrackingStatus = message;
+  updateWifiTrackingControls();
+}
+
+function setWifiScanDebugOutput(message) {
+  wifiScanDebugOutput = message;
+  const output = document.querySelector("#wifi-scan-debug");
+  if (output) {
+    output.hidden = !message;
+    output.textContent = message;
+  }
+}
+
+function scheduleNextWifiScan() {
+  if (wifiTrackingTimeout !== null) {
+    clearTimeout(wifiTrackingTimeout);
+    wifiTrackingTimeout = null;
+  }
+  if (!wifiTrackingEnabled || document.hidden) {
+    return;
+  }
+
+  wifiTrackingTimeout = setTimeout(() => {
+    wifiTrackingTimeout = null;
+    void scanWifiForLocation(true);
+  }, WIFI_SCAN_INTERVAL_MS);
+}
+
+function startWifiTracking() {
+  if (wifiTrackingEnabled) {
+    return;
+  }
+
+  wifiTrackingEnabled = true;
+  wifiMatchStabilizer.reset();
+  setWifiTrackingStatus(
+    document.hidden
+      ? "Tracking paused while the app is in the background."
+      : "Starting Wi-Fi tracking...",
+  );
+  showToast("Wi-Fi tracking started. Scans run about every 30 seconds.");
+  if (!document.hidden) {
+    void scanWifiForLocation(true);
+  }
+}
+
+function stopWifiTracking() {
+  wifiTrackingEnabled = false;
+  wifiScanOnResumeRequested = false;
+  if (wifiTrackingTimeout !== null) {
+    clearTimeout(wifiTrackingTimeout);
+    wifiTrackingTimeout = null;
+  }
+  wifiMatchStabilizer.reset();
+  setWifiTrackingStatus("Wi-Fi tracking is off.");
+  showToast("Wi-Fi tracking stopped.");
+}
+
+function toggleWifiTracking() {
+  if (wifiTrackingEnabled) {
+    stopWifiTracking();
+  } else {
+    startWifiTracking();
+  }
+}
+
+function locateWithWifi() {
+  wifiMatchStabilizer.reset();
+  void scanWifiForLocation(false);
+}
+
+async function scanWifiForLocation(isContinuous = false) {
+  if (wifiScanBusy) {
+    return;
+  }
   wifiScanBusy = true;
-  wifiScanDebugOutput = "Scanning Wi-Fi...";
-  renderApp();
+  if (isContinuous) {
+    setWifiTrackingStatus("Scanning for Wi-Fi...");
+  } else {
+    updateWifiTrackingControls();
+  }
 
   try {
     const res = await WifiScanner.scan();
-    wifiScanDebugOutput = JSON.stringify(res, null, 2);
-  } catch (err) {
-    wifiScanDebugOutput = `Scan error: ${err?.message || String(err)}`;
+    if (isContinuous && (!wifiTrackingEnabled || document.hidden)) {
+      return;
+    }
+
+    const scanResults = Array.isArray(res?.results) ? res.results : [];
+    const match = matchWifiFingerprint(scanResults, wifiFingerprints.fingerprints);
+    let matchSummary;
+
+    if (match.status === "matched") {
+      const confirmation = isContinuous
+        ? wifiMatchStabilizer.observe(match)
+        : { status: "confirmed", junctionId: match.junctionId };
+      const node = nodesById.get(match.junctionId);
+
+      if (confirmation.status === "pending") {
+        matchSummary = `Possible match at ${displayNodeId(node)}; waiting for a second scan.`;
+        setWifiTrackingStatus(
+          `Possible location: ${displayNodeId(node)}. Confirming on the next scan.`,
+        );
+      } else if (state.currentLocationId === node.id) {
+        matchSummary = `Confirmed ${displayNodeId(node)} · ${node.name}.`;
+        if (isContinuous) {
+          setWifiTrackingStatus(
+            `Tracking ${displayNodeId(node)} · ${node.name}. Next scan in about 30 seconds.`,
+          );
+        }
+      } else if (
+        isContinuous &&
+        currentPage === "map" &&
+        node.id === state.destinationId
+      ) {
+        wifiMatchStabilizer.reset();
+        matchSummary = `Detected destination ${displayNodeId(node)}; keeping the active route unchanged.`;
+        setWifiTrackingStatus(
+          "Wi-Fi matches the destination. Change the route to set it as your current point.",
+        );
+      } else if (confirmLocation(node.id, "wifi")) {
+        matchSummary = `Matched ${displayNodeId(node)} · ${node.name} (score ${match.scoreDb.toFixed(1)} dB).`;
+        showToast(`Wi-Fi location updated: ${displayNodeId(node)} · ${node.name}`);
+        if (isContinuous) {
+          setWifiTrackingStatus(
+            `Tracking ${displayNodeId(node)} · ${node.name}. Next scan in about 30 seconds.`,
+          );
+        }
+      } else {
+        wifiMatchStabilizer.reset();
+        matchSummary = `Matched ${displayNodeId(node)}, but the current location was not changed.`;
+        setWifiTrackingStatus("Match conflicts with the active destination; location unchanged.");
+      }
+    } else {
+      if (isContinuous) {
+        wifiMatchStabilizer.reset();
+        setWifiTrackingStatus(
+          match.reason === "ambiguous"
+            ? "Wi-Fi readings are ambiguous; keeping the last location."
+            : match.reason === "weak-match"
+              ? "Wi-Fi readings are weak; keeping the last location."
+              : scanResults.length === 0
+                ? "No Wi-Fi results returned; check Wi-Fi and Location settings."
+              : "Not enough calibrated routers detected; keeping the last location.",
+        );
+      }
+      matchSummary =
+        match.reason === "ambiguous"
+          ? `Ambiguous Wi-Fi match near ${match.best.junctionId} and ${match.secondBest.junctionId}; location unchanged.`
+          : match.reason === "weak-match"
+            ? `Wi-Fi readings do not closely match a calibrated junction; location unchanged.`
+            : scanResults.length === 0
+              ? `No Wi-Fi results returned; location unchanged.`
+              : `Not enough calibrated routers detected; location unchanged.`;
+      if (!isContinuous) {
+        showToast("Wi-Fi could not confirm a location. Scan again or use QR/manual selection.");
+      }
+    }
+
+    setWifiScanDebugOutput(
+      `Detected ${scanResults.length} access points. ${matchSummary}\n\n${JSON.stringify(res, null, 2)}`,
+    );
+  } catch (error) {
+    const errorMessage = error?.message || String(error);
+    if (isContinuous) {
+      wifiMatchStabilizer.reset();
+      if (/permission|denied/i.test(errorMessage)) {
+        wifiTrackingEnabled = false;
+        wifiScanOnResumeRequested = false;
+        setWifiTrackingStatus(`Wi-Fi tracking stopped: ${errorMessage}`);
+        showToast(`Wi-Fi tracking stopped: ${errorMessage}`);
+      } else {
+        setWifiTrackingStatus(`Wi-Fi scan failed: ${errorMessage}. Will retry.`);
+      }
+    } else {
+      showToast(`Wi-Fi scan failed: ${errorMessage}`);
+    }
+    setWifiScanDebugOutput(`Scan error: ${errorMessage}`);
   } finally {
     wifiScanBusy = false;
-    renderApp();
+    updateWifiTrackingControls();
+
+    if (wifiTrackingEnabled && !document.hidden) {
+      if (wifiScanOnResumeRequested) {
+        wifiScanOnResumeRequested = false;
+        void scanWifiForLocation(true);
+      } else {
+        scheduleNextWifiScan();
+      }
+    }
   }
 }
 let scannerCleanup = null;
@@ -106,6 +319,9 @@ function locationStatus() {
   if (state.locationSource === "qr") {
     return { label: "QR checkpoint confirmed", className: "is-confirmed" };
   }
+  if (state.locationSource === "wifi") {
+    return { label: "Wi-Fi fingerprint matched", className: "is-confirmed" };
+  }
   return { label: "Manually confirmed", className: "is-manual" };
 }
 
@@ -122,6 +338,9 @@ function confirmLocation(nodeId, source) {
   if (currentPage === "map" && nodeId === state.destinationId) {
     showToast("Your starting point and destination must be different.");
     return false;
+  }
+  if (source !== "wifi") {
+    wifiMatchStabilizer.reset();
   }
   positioning.confirmCheckpoint(nodeId, source);
   return true;
@@ -262,7 +481,7 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
         <section class="location-card setup-card">
           <div class="section-heading">
             <span class="section-number">01</span>
-            <div><h2>Your current point</h2><p>Scan a junction QR or choose manually</p></div>
+            <div><h2>Your current point</h2><p>Use Wi-Fi, a junction QR, or manual selection</p></div>
           </div>
 
           <div class="location-card-top setup-location-box">
@@ -281,13 +500,17 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
             </button>
             <button class="button button-quiet" type="button" data-action="manual-location">Select manually</button>
           </div>
-          <p class="location-note">Scanning a posted QR code locks in your exact junction before routing.</p>
-          <div class="location-actions" style="margin-top: 8px;">
-         <button class="button button-quiet" type="button" data-action="test-wifi-scan" ${wifiScanBusy ? "disabled" : ""}>
-           ${wifiScanBusy ? "Scanning..." : "Test Wi-Fi Scan"}
-         </button>
-       </div>
-       ${wifiScanDebugOutput ? `<pre style="max-height: 180px; overflow: auto; font-size: 11px; background: #f4f5f7; padding: 8px; border-radius: 6px; margin-top: 8px;">${escapeHtml(wifiScanDebugOutput)}</pre>` : ""}
+          <p class="location-note">Wi-Fi updates your point only on a confident match; scanning a posted QR confirms its exact junction.</p>
+          <div class="wifi-tracking-controls">
+            <button class="button button-quiet" type="button" data-action="locate-wifi" ${wifiScanBusy ? "disabled" : ""}>
+              ${wifiScanBusy ? "Scanning..." : "Update location once"}
+            </button>
+            <button class="button button-dark" type="button" data-action="toggle-wifi-tracking" aria-pressed="${wifiTrackingEnabled}">
+              ${wifiTrackingEnabled ? "Stop Wi-Fi tracking" : "Start Wi-Fi tracking"}
+            </button>
+          </div>
+          <p class="wifi-tracking-status" data-wifi-tracking-status role="status" aria-live="polite">${escapeHtml(wifiTrackingStatus)}</p>
+          <pre id="wifi-scan-debug" style="max-height: 180px; overflow: auto; font-size: 11px; background: #f4f5f7; padding: 8px; border-radius: 6px; margin-top: 8px;" ${wifiScanDebugOutput ? "" : "hidden"}>${escapeHtml(wifiScanDebugOutput)}</pre>
           ${current.verificationNote ? `<p class="location-note entrance-caveat">${escapeHtml(current.verificationNote)}</p>` : ""}
         </section>
 
@@ -359,8 +582,12 @@ function renderMapPage(current, destination, route, directions, status, destinat
           <span class="route-badge">${routeSummary}</span>
         </div>
         <div class="nav-subbar-actions">
+          <button class="button button-quiet" type="button" data-action="toggle-wifi-tracking" aria-pressed="${wifiTrackingEnabled}">
+            ${wifiTrackingEnabled ? "Stop Wi-Fi tracking" : "Start Wi-Fi tracking"}
+          </button>
           <button class="button button-dark" type="button" data-action="scan">${icon("scan")} Scan next QR</button>
           <button class="qr-admin-button" type="button" data-action="qr-admin">${icon("download")} QR studio</button>
+          <span class="wifi-tracking-status" data-wifi-tracking-status role="status" aria-live="polite">${escapeHtml(wifiTrackingStatus)}</span>
         </div>
       </div>
 
@@ -380,7 +607,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
               <div class="map-orientation"><span>N</span><i></i></div>
             </div>
             <div class="map-legend">
-              <span><i class="legend-current"></i> LAST CONFIRMED</span>
+              <span><i class="legend-current"></i> CURRENT LOCATION</span>
               <span><i class="legend-route"></i> WALKABLE ROUTE</span>
               <span><i class="legend-destination"></i> DESTINATION</span>
             </div>
@@ -406,7 +633,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
             <p class="distance-caveat">${escapeHtml(graph.distanceNote)}${route?.edges.some((edge) => edge.kind === "entrance-access") ? " The entrance-at-J01 placement is user-specified and must be checked on site." : ""}</p>
           </section>
 
-          <div class="positioning-note">${icon("pin")}<span><strong>Walking?</strong> Scan the next junction QR along your path to refresh your live route.</span></div>
+          <div class="positioning-note">${icon("pin")}<span><strong>Walking?</strong> Start Wi-Fi tracking for approximate updates, or scan a junction QR to confirm the exact point.</span></div>
         </section>
       </div>
     </main>
@@ -571,7 +798,7 @@ function openHelp() {
     <div class="help-steps">
       <div>
         <span>1</span>
-        <p>Your <strong>last confirmed point</strong> shows where you are. Start with the sample route or scan a junction QR to confirm your real position.</p>
+        <p>Your <strong>current point</strong> is the last accepted location estimate or checkpoint. Start with the sample route, use Wi-Fi tracking, or scan a junction QR.</p>
       </div>
       <div>
         <span>2</span>
@@ -583,7 +810,7 @@ function openHelp() {
       </div>
       <div>
         <span>4</span>
-        <p>As you walk, <strong>scan the next junction QR</strong> to refresh your location and recalculate. Position is only updated at checkpoints, not continuously.</p>
+        <p>As you walk, <strong>start Wi-Fi tracking</strong> for an estimate about every 30 seconds while the app is in the foreground. Two consistent scans are required before the point changes; QR scans confirm an exact junction.</p>
       </div>
       <div>
         <span>5</span>
@@ -760,8 +987,10 @@ document.addEventListener("click", (event) => {
   const nodeId = actionElement.dataset.nodeId;
   if (action === "scan") {
     void openScanModal();
-    } else if (action === "test-wifi-scan") {
-    void runTestWifiScan();
+  } else if (action === "locate-wifi") {
+    void locateWithWifi();
+  } else if (action === "toggle-wifi-tracking") {
+    toggleWifiTracking();
   } else if (action === "manual-location") {
     openManualLocationModal();
   } else if (action === "help") {
@@ -863,6 +1092,31 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Escape" && modalRoot.firstElementChild) {
     void closeModal();
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!wifiTrackingEnabled) {
+    return;
+  }
+
+  if (document.hidden) {
+    if (wifiTrackingTimeout !== null) {
+      clearTimeout(wifiTrackingTimeout);
+      wifiTrackingTimeout = null;
+    }
+    wifiScanOnResumeRequested = false;
+    wifiMatchStabilizer.reset();
+    setWifiTrackingStatus("Tracking paused while the app is in the background.");
+    return;
+  }
+
+  wifiMatchStabilizer.reset();
+  setWifiTrackingStatus("Resuming Wi-Fi tracking...");
+  if (wifiScanBusy) {
+    wifiScanOnResumeRequested = true;
+  } else {
+    void scanWifiForLocation(true);
   }
 });
 

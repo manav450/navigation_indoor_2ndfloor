@@ -1,0 +1,136 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { CheckpointPositioningProvider } from "../src/positioning.js";
+import {
+  matchWifiFingerprint,
+  WifiMatchStabilizer,
+} from "../src/wifi-positioning.js";
+
+const { fingerprints } = JSON.parse(
+  await readFile(new URL("../src/data/wifi-fingerprints.json", import.meta.url), "utf8"),
+);
+
+function scanAt(junctionId, sampleIndex = 0) {
+  const fingerprint = fingerprints.find((entry) => entry.junctionId === junctionId);
+  return fingerprint.accessPoints.map((accessPoint) => ({
+    bssid: accessPoint.bssid,
+    rssi: accessPoint.samples[sampleIndex],
+  }));
+}
+
+test("Wi-Fi fingerprints cover all junction IDs and preserve missing calibration", () => {
+  assert.equal(fingerprints.length, 22);
+  assert.deepEqual(
+    fingerprints.filter((entry) => entry.accessPoints.length === 0).map((entry) => entry.junctionId),
+    ["J07", "J14", "J17", "J18", "J19", "J20"],
+  );
+});
+
+test("a scan matching a calibrated junction updates to that junction", () => {
+  const match = matchWifiFingerprint(scanAt("J01"), fingerprints);
+
+  assert.equal(match.status, "matched");
+  assert.equal(match.junctionId, "J01");
+  assert.equal(match.matchedAccessPoints, 3);
+});
+
+test("BSSID matching is case-insensitive and ignores unrelated routers", () => {
+  const scan = scanAt("J02").map((entry) => ({
+    ...entry,
+    bssid: entry.bssid.toLowerCase(),
+  }));
+  scan.push({ bssid: "AA:BB:CC:DD:EE:FF", rssi: -50 });
+
+  assert.equal(matchWifiFingerprint(scan, fingerprints).junctionId, "J02");
+});
+
+test("a scan with too few calibrated routers does not identify a location", () => {
+  const scan = scanAt("J01").slice(0, 1);
+
+  assert.deepEqual(matchWifiFingerprint(scan, fingerprints), {
+    status: "unmatched",
+    reason: "insufficient-overlap",
+  });
+});
+
+test("similar RSSI matches are rejected as ambiguous", () => {
+  const scan = [
+    { bssid: "C8:84:8C:22:11:6C", rssi: -70.67 },
+    { bssid: "0C:F4:D5:19:A6:2C", rssi: -74 },
+  ];
+
+  const match = matchWifiFingerprint(scan, fingerprints);
+
+  assert.equal(match.status, "unmatched");
+  assert.equal(match.reason, "ambiguous");
+});
+
+test("large RSSI differences are rejected as a weak match", () => {
+  const scan = scanAt("J02").map((entry) => ({ ...entry, rssi: 0 }));
+
+  const match = matchWifiFingerprint(scan, fingerprints);
+
+  assert.equal(match.status, "unmatched");
+  assert.equal(match.reason, "weak-match");
+});
+
+test("leave-one-reading-out calibration never confidently selects the wrong junction", () => {
+  let acceptedMatches = 0;
+
+  for (const actual of fingerprints.filter((entry) => entry.accessPoints.length)) {
+    for (let sampleIndex = 0; sampleIndex < 3; sampleIndex += 1) {
+      const scan = actual.accessPoints.map((accessPoint) => ({
+        bssid: accessPoint.bssid,
+        rssi: accessPoint.samples[sampleIndex],
+      }));
+      const trainingFingerprints = fingerprints.map((entry) => ({
+        ...entry,
+        accessPoints: entry.accessPoints.map((accessPoint) => ({
+          ...accessPoint,
+          samples: accessPoint.samples.filter((_, index) => index !== sampleIndex),
+        })),
+      }));
+      const match = matchWifiFingerprint(scan, trainingFingerprints);
+
+      if (match.status === "matched") {
+        acceptedMatches += 1;
+        assert.equal(match.junctionId, actual.junctionId);
+      }
+    }
+  }
+
+  assert.ok(acceptedMatches >= 35, `only ${acceptedMatches} of 48 calibration scans matched`);
+});
+
+test("the positioning provider accepts a Wi-Fi checkpoint update", () => {
+  const provider = new CheckpointPositioningProvider();
+  let update;
+  provider.start((value) => {
+    update = value;
+  });
+
+  provider.confirmCheckpoint("J01", "wifi");
+
+  assert.equal(update.nodeId, "J01");
+  assert.equal(update.source, "wifi");
+});
+
+test("continuous Wi-Fi tracking confirms two consecutive matches and resets on a mismatch", () => {
+  const stabilizer = new WifiMatchStabilizer();
+  const j01Match = { status: "matched", junctionId: "J01" };
+
+  assert.deepEqual(stabilizer.observe(j01Match), {
+    status: "pending",
+    junctionId: "J01",
+    consecutiveMatches: 1,
+  });
+  assert.equal(stabilizer.observe(j01Match).status, "confirmed");
+  assert.equal(stabilizer.observe({ status: "unmatched" }).status, "unmatched");
+  assert.equal(stabilizer.observe(j01Match).status, "pending");
+  assert.deepEqual(stabilizer.observe({ status: "matched", junctionId: "J02" }), {
+    status: "pending",
+    junctionId: "J02",
+    consecutiveMatches: 1,
+  });
+});
