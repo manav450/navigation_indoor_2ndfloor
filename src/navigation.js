@@ -141,7 +141,7 @@ export function buildDirections(graph, route) {
     const destination = nodesById.get(route.nodeIds[route.nodeIds.length - 1]);
     return [
       {
-        title: `Follow the blue corridor path to ${destination.name}`,
+        title: `Follow the highlighted corridor path to ${destination.name}`,
         detail: `about ${Math.round(route.distanceM)} m · The highlighted route stays on the marked walkways.`,
       },
     ];

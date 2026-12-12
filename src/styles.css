@@ -13,6 +13,7 @@
   --sky: #38bdf8;
   --blue-soft: #e8f1ff;
   --blue-border: #c7dcff;
+  --route-green: #16a34a;
   --paper: #f3f6fb;
   --line: #dfe6f0;
   --mono: "Cascadia Code", Consolas, monospace;
@@ -1044,20 +1045,20 @@ select:focus-visible {
 }
 
 .route-line {
-  stroke: var(--blue-bright);
+  stroke: var(--route-green);
   stroke-width: 6.5px;
   opacity: 0.98;
-  filter: drop-shadow(0 0 8px rgba(29, 125, 250, 0.6));
+  filter: drop-shadow(0 0 8px rgba(22, 163, 74, 0.6));
   animation: route-pulse 2.2s ease-in-out infinite;
 }
 
 @keyframes route-pulse {
   0%,
   100% {
-    filter: drop-shadow(0 0 6px rgba(29, 125, 250, 0.5));
+    filter: drop-shadow(0 0 6px rgba(22, 163, 74, 0.5));
   }
   50% {
-    filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.85));
+    filter: drop-shadow(0 0 12px rgba(74, 222, 128, 0.85));
   }
 }
 
@@ -1181,9 +1182,9 @@ select:focus-visible {
 
 .legend-route {
   height: 3px !important;
-  background: var(--blue-bright);
+  background: var(--route-green);
   border-radius: 99px !important;
-  box-shadow: 0 0 6px rgba(29, 125, 250, 0.55);
+  box-shadow: 0 0 6px rgba(22, 163, 74, 0.55);
 }
 
 .legend-destination {

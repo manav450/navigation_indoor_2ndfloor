@@ -551,7 +551,7 @@ function openHelp() {
       </div>
       <div>
         <span>3</span>
-        <p>The <strong>route map</strong> shows your path in glowing navigation blue with START and DESTINATION markers. Drag to pan, scroll or press +/- to zoom.</p>
+        <p>The <strong>route map</strong> shows your path in glowing green with START and DESTINATION markers. Drag to pan, scroll or press +/- to zoom.</p>
       </div>
       <div>
         <span>4</span>
