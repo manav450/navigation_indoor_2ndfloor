@@ -105,7 +105,7 @@ test("the demonstration route from J02 to the EEE PG lab follows the blue path",
   assert.deepEqual(route.nodeIds, ["J02", "R10"]);
   assertRouteFollowsWalkablePath(route);
   assert.equal(buildDirections(graph, route).length, 1);
-  assert.match(buildDirections(graph, route)[0].title, /blue corridor path/);
+  assert.match(buildDirections(graph, route)[0].title, /highlighted corridor path/);
 });
 
 test("N-202 to the microwave lab follows only the mapped blue corridors", () => {
