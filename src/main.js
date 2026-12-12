@@ -17,6 +17,28 @@ const toastRoot = document.querySelector("#toast-root");
 const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
 const state = loadSavedState(graph);
 const positioning = new QrCheckpointPositioningProvider();
+import { registerPlugin } from "@capacitor/core";
+
+const WifiScanner = registerPlugin("WifiScanner");
+let wifiScanDebugOutput = "";
+let wifiScanBusy = false;
+
+async function runTestWifiScan() {
+  if (wifiScanBusy) return;
+  wifiScanBusy = true;
+  wifiScanDebugOutput = "Scanning Wi-Fi...";
+  renderApp();
+
+  try {
+    const res = await WifiScanner.scan();
+    wifiScanDebugOutput = JSON.stringify(res, null, 2);
+  } catch (err) {
+    wifiScanDebugOutput = `Scan error: ${err?.message || String(err)}`;
+  } finally {
+    wifiScanBusy = false;
+    renderApp();
+  }
+}
 let scannerCleanup = null;
 let modalToken = null;
 let toastTimer = null;
@@ -260,6 +282,12 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
             <button class="button button-quiet" type="button" data-action="manual-location">Select manually</button>
           </div>
           <p class="location-note">Scanning a posted QR code locks in your exact junction before routing.</p>
+          <div class="location-actions" style="margin-top: 8px;">
+         <button class="button button-quiet" type="button" data-action="test-wifi-scan" ${wifiScanBusy ? "disabled" : ""}>
+           ${wifiScanBusy ? "Scanning..." : "Test Wi-Fi Scan"}
+         </button>
+       </div>
+       ${wifiScanDebugOutput ? `<pre style="max-height: 180px; overflow: auto; font-size: 11px; background: #f4f5f7; padding: 8px; border-radius: 6px; margin-top: 8px;">${escapeHtml(wifiScanDebugOutput)}</pre>` : ""}
           ${current.verificationNote ? `<p class="location-note entrance-caveat">${escapeHtml(current.verificationNote)}</p>` : ""}
         </section>
 
@@ -732,6 +760,8 @@ document.addEventListener("click", (event) => {
   const nodeId = actionElement.dataset.nodeId;
   if (action === "scan") {
     void openScanModal();
+    } else if (action === "test-wifi-scan") {
+    void runTestWifiScan();
   } else if (action === "manual-location") {
     openManualLocationModal();
   } else if (action === "help") {
