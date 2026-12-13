@@ -54,8 +54,29 @@ test("BSSID matching is case-insensitive and ignores unrelated routers", () => {
   assert.equal(matchWifiFingerprint(scan, fingerprints).junctionId, "J02");
 });
 
-test("a scan with too few calibrated routers does not identify a location", () => {
-  const scan = scanAt("J01").slice(0, 1);
+test("one matching calibrated router can identify a unique junction", () => {
+  const scan = [{ bssid: "AA:BB:CC:DD:EE:01", rssi: -60 }];
+  const singleRouterFingerprints = [
+    {
+      junctionId: "J01",
+      accessPoints: [
+        { bssid: "AA:BB:CC:DD:EE:01", samples: [-60] },
+        { bssid: "AA:BB:CC:DD:EE:02", samples: [-70] },
+      ],
+    },
+  ];
+
+  assert.deepEqual(matchWifiFingerprint(scan, singleRouterFingerprints), {
+    status: "matched",
+    junctionId: "J01",
+    scoreDb: 10,
+    matchedAccessPoints: 1,
+    marginDb: Infinity,
+  });
+});
+
+test("a scan with no calibrated routers does not identify a location", () => {
+  const scan = [{ bssid: "AA:BB:CC:DD:EE:FF", rssi: -50 }];
 
   assert.deepEqual(matchWifiFingerprint(scan, fingerprints), {
     status: "unmatched",
