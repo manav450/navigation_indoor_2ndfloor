@@ -11,6 +11,13 @@ function average(values) {
     : null;
 }
 
+export function getWifiScanResults(response) {
+  if (Array.isArray(response?.scanResults)) {
+    return response.scanResults;
+  }
+  return Array.isArray(response?.results) ? response.results : [];
+}
+
 export function matchWifiFingerprint(scanResults, fingerprints) {
   const scanByBssid = new Map();
   for (const result of Array.isArray(scanResults) ? scanResults : []) {

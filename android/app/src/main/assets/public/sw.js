@@ -1,6 +1,6 @@
 const CACHE_NAME = "wayfinder-floor2-v2";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/app-icon.svg", "/floor-plan-second-floor.png"];
-const PRECACHE_URLS = ["/assets/_commonjsHelpers-CZnAS8i4.js","/assets/index-C2A7MAsm.js","/assets/index-C3rQFCFe.css","/assets/vaidyamritam-navigo-logo-aLZD74Dc.png","/assets/qr-generator-3QEu4nW5.js","/assets/qr-scanner-BRDkYPB2.js"];
+const PRECACHE_URLS = ["/assets/_commonjsHelpers-CZnAS8i4.js","/assets/index-CIoY21xb.js","/assets/index-C3rQFCFe.css","/assets/vaidyamritam-navigo-logo-aLZD74Dc.png","/assets/qr-generator-3QEu4nW5.js","/assets/qr-scanner-BRDkYPB2.js"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

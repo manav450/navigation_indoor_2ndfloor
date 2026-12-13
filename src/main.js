@@ -9,6 +9,7 @@ import { CheckpointPositioningProvider } from "./positioning.js";
 import { loadSavedState, saveState } from "./storage.js";
 import { renderMap, setupMapControls } from "./map.js";
 import {
+  getWifiScanResults,
   matchWifiFingerprint,
   WifiMatchStabilizer,
 } from "./wifi-positioning.js";
@@ -148,7 +149,7 @@ async function scanWifiForLocation(isContinuous = false) {
       return;
     }
 
-    const scanResults = Array.isArray(res?.results) ? res.results : [];
+    const scanResults = getWifiScanResults(res);
     const match = matchWifiFingerprint(scanResults, wifiFingerprints.fingerprints);
     let matchSummary;
 

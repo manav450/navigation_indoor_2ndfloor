@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { CheckpointPositioningProvider } from "../src/positioning.js";
 import {
+  getWifiScanResults,
   matchWifiFingerprint,
   WifiMatchStabilizer,
 } from "../src/wifi-positioning.js";
@@ -25,6 +26,14 @@ test("Wi-Fi fingerprints cover all junction IDs and preserve missing calibration
     fingerprints.filter((entry) => entry.accessPoints.length === 0).map((entry) => entry.junctionId),
     ["J07", "J14", "J17", "J18", "J19", "J20"],
   );
+});
+
+test("Wi-Fi scans read the Android scanResults response and retain results compatibility", () => {
+  const scan = scanAt("J01");
+
+  assert.deepEqual(getWifiScanResults({ scanResults: scan }), scan);
+  assert.deepEqual(getWifiScanResults({ results: scan }), scan);
+  assert.deepEqual(getWifiScanResults({ scanResults: null }), []);
 });
 
 test("a scan matching a calibrated junction updates to that junction", () => {
