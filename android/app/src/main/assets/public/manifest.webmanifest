@@ -1,0 +1,17 @@
+{
+  "name": "Second Floor Indoor Wayfinding",
+  "short_name": "NAVIGO",
+  "description": "QR-checkpoint navigation for the hospital's second floor.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f3ee",
+  "theme_color": "#101b2c",
+  "icons": [
+    {
+      "src": "/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

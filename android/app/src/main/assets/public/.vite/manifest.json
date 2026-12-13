@@ -1,0 +1,45 @@
+{
+  "__commonjsHelpers-CZnAS8i4.js": {
+    "file": "assets/_commonjsHelpers-CZnAS8i4.js",
+    "name": "_commonjsHelpers"
+  },
+  "index.html": {
+    "file": "assets/index-Beifu8J5.js",
+    "name": "index",
+    "src": "index.html",
+    "isEntry": true,
+    "dynamicImports": [
+      "src/qr-scanner.js",
+      "src/qr-generator.js",
+      "src/qr-scanner.js"
+    ],
+    "css": [
+      "assets/index-CxWS6F1h.css"
+    ],
+    "assets": [
+      "assets/vaidyamritam-navigo-logo-aLZD74Dc.png"
+    ]
+  },
+  "src/assets/vaidyamritam-navigo-logo.png": {
+    "file": "assets/vaidyamritam-navigo-logo-aLZD74Dc.png",
+    "src": "src/assets/vaidyamritam-navigo-logo.png"
+  },
+  "src/qr-generator.js": {
+    "file": "assets/qr-generator-3QEu4nW5.js",
+    "name": "qr-generator",
+    "src": "src/qr-generator.js",
+    "isDynamicEntry": true,
+    "imports": [
+      "__commonjsHelpers-CZnAS8i4.js"
+    ]
+  },
+  "src/qr-scanner.js": {
+    "file": "assets/qr-scanner-BRDkYPB2.js",
+    "name": "qr-scanner",
+    "src": "src/qr-scanner.js",
+    "isDynamicEntry": true,
+    "imports": [
+      "__commonjsHelpers-CZnAS8i4.js"
+    ]
+  }
+}

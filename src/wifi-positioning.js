@@ -1,0 +1,126 @@
+const MIN_SHARED_ACCESS_POINTS = 2;
+const MISSING_ACCESS_POINT_PENALTY_DB = 20;
+const MAX_MATCH_SCORE_DB = 15;
+const MIN_MATCH_MARGIN_DB = 4;
+const REQUIRED_CONSECUTIVE_MATCHES = 2;
+
+function average(values) {
+  const validValues = values.filter(Number.isFinite);
+  return validValues.length
+    ? validValues.reduce((sum, value) => sum + value, 0) / validValues.length
+    : null;
+}
+
+export function matchWifiFingerprint(scanResults, fingerprints) {
+  const scanByBssid = new Map();
+  for (const result of Array.isArray(scanResults) ? scanResults : []) {
+    const bssid = typeof result?.bssid === "string" ? result.bssid.trim().toUpperCase() : "";
+    const rssi = result?.rssi;
+    if (!bssid || !Number.isFinite(rssi) || rssi < -127 || rssi > 0) {
+      continue;
+    }
+
+    scanByBssid.set(bssid, Math.max(scanByBssid.get(bssid) ?? -Infinity, rssi));
+  }
+
+  const rankedMatches = [];
+  for (const fingerprint of Array.isArray(fingerprints) ? fingerprints : []) {
+    const accessPoints = (Array.isArray(fingerprint.accessPoints) ? fingerprint.accessPoints : [])
+      .map((accessPoint) => ({
+        bssid:
+          typeof accessPoint.bssid === "string"
+            ? accessPoint.bssid.trim().toUpperCase()
+            : "",
+        rssi: average(Array.isArray(accessPoint.samples) ? accessPoint.samples : []),
+      }))
+      .filter((accessPoint) => accessPoint.bssid && accessPoint.rssi !== null);
+    if (!accessPoints.length) {
+      continue;
+    }
+
+    let matchedAccessPoints = 0;
+    let totalErrorDb = 0;
+    for (const accessPoint of accessPoints) {
+      const scannedRssi = scanByBssid.get(accessPoint.bssid);
+      if (scannedRssi === undefined) {
+        totalErrorDb += MISSING_ACCESS_POINT_PENALTY_DB;
+      } else {
+        matchedAccessPoints += 1;
+        totalErrorDb += Math.abs(scannedRssi - accessPoint.rssi);
+      }
+    }
+
+    if (matchedAccessPoints < MIN_SHARED_ACCESS_POINTS) {
+      continue;
+    }
+
+    rankedMatches.push({
+      junctionId: fingerprint.junctionId,
+      scoreDb: totalErrorDb / accessPoints.length,
+      matchedAccessPoints,
+    });
+  }
+
+  rankedMatches.sort(
+    (left, right) =>
+      left.scoreDb - right.scoreDb ||
+      right.matchedAccessPoints - left.matchedAccessPoints,
+  );
+  const best = rankedMatches[0];
+  if (!best) {
+    return { status: "unmatched", reason: "insufficient-overlap" };
+  }
+
+  if (best.scoreDb > MAX_MATCH_SCORE_DB) {
+    return { status: "unmatched", reason: "weak-match", best };
+  }
+
+  const secondBest = rankedMatches[1];
+  const marginDb = secondBest ? secondBest.scoreDb - best.scoreDb : Infinity;
+  if (secondBest && marginDb < MIN_MATCH_MARGIN_DB) {
+    return {
+      status: "unmatched",
+      reason: "ambiguous",
+      best,
+      secondBest,
+      marginDb,
+    };
+  }
+
+  return { status: "matched", ...best, marginDb };
+}
+
+export class WifiMatchStabilizer {
+  constructor() {
+    this.junctionId = null;
+    this.consecutiveMatches = 0;
+  }
+
+  observe(match) {
+    if (match?.status !== "matched" || !match.junctionId) {
+      this.reset();
+      return { status: "unmatched", consecutiveMatches: 0 };
+    }
+
+    if (match.junctionId === this.junctionId) {
+      this.consecutiveMatches += 1;
+    } else {
+      this.junctionId = match.junctionId;
+      this.consecutiveMatches = 1;
+    }
+
+    return {
+      status:
+        this.consecutiveMatches >= REQUIRED_CONSECUTIVE_MATCHES
+          ? "confirmed"
+          : "pending",
+      junctionId: this.junctionId,
+      consecutiveMatches: this.consecutiveMatches,
+    };
+  }
+
+  reset() {
+    this.junctionId = null;
+    this.consecutiveMatches = 0;
+  }
+}

@@ -8,12 +8,12 @@ export class IndoorPositioningProvider {
   }
 }
 
-export class QrCheckpointPositioningProvider extends IndoorPositioningProvider {
+export class CheckpointPositioningProvider extends IndoorPositioningProvider {
   confirmCheckpoint(nodeId, source = "qr") {
     if (!this.onLocationUpdate) {
       throw new Error("The positioning provider has not been started.");
     }
-    if (!["qr", "manual"].includes(source)) {
+    if (!["qr", "manual", "wifi"].includes(source)) {
       throw new Error(`Unsupported checkpoint source: ${source}`);
     }
 

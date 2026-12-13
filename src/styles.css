@@ -360,6 +360,24 @@ select:focus-visible {
   margin-top: 16px;
 }
 
+.wifi-tracking-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.wifi-tracking-controls .button {
+  flex: 1 1 165px;
+}
+
+.wifi-tracking-status {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .button {
   min-height: 42px;
   display: inline-flex;
@@ -1962,8 +1980,14 @@ select:focus-visible {
 
 .nav-subbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.nav-subbar-actions .wifi-tracking-status {
+  flex-basis: 100%;
+  margin-top: 0;
 }
 
 .nav-workspace {
