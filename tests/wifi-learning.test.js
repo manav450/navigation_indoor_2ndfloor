@@ -1,0 +1,134 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildWifiFingerprints,
+  createWifiLearningState,
+  loadWifiLearning,
+  normalizeWifiScan,
+  saveWifiLearning,
+  WIFI_LEARNING_STORAGE_KEY,
+} from "../src/wifi-learning.js";
+
+test("learned scans contain normalized BSSID and valid RSSI only", () => {
+  assert.deepEqual(
+    normalizeWifiScan([
+      { bssid: " aa:bb:cc:dd:ee:ff ", rssi: -62, frequency: 5200 },
+      { bssid: "", rssi: -60 },
+      { bssid: "AA:BB:CC:DD:EE:00", rssi: -130 },
+      { bssid: "AA:BB:CC:DD:EE:01", rssi: Number.NaN },
+    ]),
+    [{ bssid: "AA:BB:CC:DD:EE:FF", rssi: -62 }],
+  );
+});
+
+test("confirmed scans extend supplied fingerprints without mutating them", () => {
+  const base = [
+    {
+      junctionId: "J01",
+      accessPoints: [{ bssid: "AA:BB:CC:DD:EE:01", samples: [-50] }],
+    },
+    { junctionId: "J07", accessPoints: [] },
+  ];
+  const combined = buildWifiFingerprints(base, [
+    {
+      junctionId: "J01",
+      scanResults: [{ bssid: "aa:bb:cc:dd:ee:01", rssi: -55 }],
+    },
+    {
+      junctionId: "J07",
+      scanResults: [{ bssid: "AA:BB:CC:DD:EE:07", rssi: -68 }],
+    },
+  ]);
+
+  assert.deepEqual(combined[0].accessPoints[0].samples, [-50, -55]);
+  assert.deepEqual(combined[1].accessPoints, [
+    { bssid: "AA:BB:CC:DD:EE:07", samples: [-68] },
+  ]);
+  assert.deepEqual(base[0].accessPoints[0].samples, [-50]);
+  assert.deepEqual(base[1].accessPoints, []);
+});
+
+test("existing route-training data migrates into the simple confirmed-scan store", () => {
+  const values = new Map([
+    [
+      WIFI_LEARNING_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        routes: [
+          {
+            id: "J01-J02",
+            startId: "J01",
+            endId: "J02",
+            checkpoints: ["J01", "J02"],
+          },
+        ],
+        samples: [
+          {
+            routeId: "J01-J02",
+            walkNumber: 1,
+            junctionId: "J01",
+            capturedAt: "2026-12-13T00:00:00.000Z",
+            scanResults: [
+              { bssid: "aa:bb:cc:dd:ee:01", rssi: -60, frequency: 5200 },
+            ],
+          },
+        ],
+        feedbackSamples: [
+          {
+            junctionId: "J02",
+            capturedAt: "2026-12-13T00:01:00.000Z",
+            scanResults: [{ bssid: "AA:BB:CC:DD:EE:02", rssi: -66 }],
+          },
+        ],
+        testRuns: [{ results: [{ expectedJunctionId: "J01" }] }],
+      }),
+    ],
+  ]);
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  };
+
+  const migrated = loadWifiLearning(storage);
+
+  assert.deepEqual(migrated, {
+    version: 1,
+    samples: [
+      {
+        junctionId: "J01",
+        capturedAt: "2026-12-13T00:00:00.000Z",
+        scanResults: [{ bssid: "AA:BB:CC:DD:EE:01", rssi: -60 }],
+      },
+      {
+        junctionId: "J02",
+        capturedAt: "2026-12-13T00:01:00.000Z",
+        scanResults: [{ bssid: "AA:BB:CC:DD:EE:02", rssi: -66 }],
+      },
+    ],
+  });
+
+  saveWifiLearning(migrated, storage);
+  assert.deepEqual(
+    JSON.parse(values.get(WIFI_LEARNING_STORAGE_KEY)),
+    migrated,
+  );
+});
+
+test("new confirmed scans persist locally", () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  };
+  const learned = createWifiLearningState();
+  learned.samples.push({
+    junctionId: "J07",
+    capturedAt: "2026-12-13T00:01:00.000Z",
+    scanResults: [{ bssid: "AA:BB:CC:DD:EE:07", rssi: -66 }],
+  });
+
+  saveWifiLearning(learned, storage);
+
+  assert.equal(values.has(WIFI_LEARNING_STORAGE_KEY), true);
+  assert.deepEqual(loadWifiLearning(storage), learned);
+});
