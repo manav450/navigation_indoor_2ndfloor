@@ -492,6 +492,17 @@ select:focus-visible {
   text-align: center;
 }
 
+.wifi-suggestion-confirmation .wifi-suggestion-score {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.wifi-suggestion-confirmation .modal-primary + .modal-primary {
+  margin-top: 8px;
+}
+
 .button {
   min-height: 42px;
   display: inline-flex;

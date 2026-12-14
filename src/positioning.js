@@ -13,7 +13,7 @@ export class CheckpointPositioningProvider extends IndoorPositioningProvider {
     if (!this.onLocationUpdate) {
       throw new Error("The positioning provider has not been started.");
     }
-    if (!["qr", "manual", "wifi"].includes(source)) {
+    if (!["qr", "manual", "wifi", "wifi-confirmed"].includes(source)) {
       throw new Error(`Unsupported checkpoint source: ${source}`);
     }
 

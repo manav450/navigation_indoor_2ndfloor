@@ -64,12 +64,21 @@ test("confirmed training samples extend fingerprints without mutating shipped da
       junctionId: "J07",
       scanResults: [{ bssid: "AA:BB:CC:DD:EE:07", rssi: -68 }],
     },
+  ], [
+    {
+      junctionId: "J14",
+      scanResults: [{ bssid: "AA:BB:CC:DD:EE:14", rssi: -72 }],
+    },
   ]);
 
   assert.deepEqual(combined[0].accessPoints[0].samples, [-50, -55]);
   assert.deepEqual(combined[1].accessPoints, [
     { bssid: "AA:BB:CC:DD:EE:07", samples: [-68] },
   ]);
+  assert.deepEqual(combined[2], {
+    junctionId: "J14",
+    accessPoints: [{ bssid: "AA:BB:CC:DD:EE:14", samples: [-72] }],
+  });
   assert.deepEqual(base[0].accessPoints[0].samples, [-50]);
   assert.deepEqual(base[1].accessPoints, []);
 });
@@ -95,6 +104,11 @@ test("Wi-Fi training progress persists locally and loads with its route samples"
     junctionId: "J01",
     capturedAt: "2026-12-13T00:00:00.000Z",
     scanResults: [{ bssid: "AA:BB:CC:DD:EE:01", rssi: -60 }],
+  });
+  training.feedbackSamples.push({
+    junctionId: "J07",
+    capturedAt: "2026-12-13T00:01:00.000Z",
+    scanResults: [{ bssid: "AA:BB:CC:DD:EE:07", rssi: -66 }],
   });
 
   saveWifiTraining(training, storage);

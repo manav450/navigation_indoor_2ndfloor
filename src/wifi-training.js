@@ -6,6 +6,7 @@ export function createWifiTrainingState() {
     version: 1,
     routes: [],
     samples: [],
+    feedbackSamples: [],
     testRuns: [],
     activeRun: null,
   };
@@ -115,7 +116,11 @@ export function normalizeWifiTrainingScan(scanResults) {
     }));
 }
 
-export function buildWifiFingerprints(baseFingerprints, trainingSamples) {
+export function buildWifiFingerprints(
+  baseFingerprints,
+  trainingSamples,
+  feedbackSamples = [],
+) {
   const fingerprintsByJunction = new Map(
     (Array.isArray(baseFingerprints) ? baseFingerprints : []).map((fingerprint) => [
       fingerprint.junctionId,
@@ -134,7 +139,10 @@ export function buildWifiFingerprints(baseFingerprints, trainingSamples) {
     ]),
   );
 
-  for (const sample of Array.isArray(trainingSamples) ? trainingSamples : []) {
+  for (const sample of [
+    ...(Array.isArray(trainingSamples) ? trainingSamples : []),
+    ...(Array.isArray(feedbackSamples) ? feedbackSamples : []),
+  ]) {
     if (typeof sample?.junctionId !== "string") {
       continue;
     }
@@ -198,6 +206,14 @@ export function loadWifiTraining(storage = globalThis.localStorage) {
             normalizeWifiTrainingScan(sample.scanResults).length > 0,
         )
       : [];
+    const feedbackSamples = Array.isArray(saved.feedbackSamples)
+      ? saved.feedbackSamples.filter(
+          (sample) =>
+            /^J\d{2}$/.test(sample?.junctionId) &&
+            typeof sample.capturedAt === "string" &&
+            normalizeWifiTrainingScan(sample.scanResults).length > 0,
+        )
+      : [];
     const testRuns = Array.isArray(saved.testRuns)
       ? saved.testRuns.filter(
           (run) =>
@@ -234,6 +250,7 @@ export function loadWifiTraining(storage = globalThis.localStorage) {
           : 0,
       })),
       samples,
+      feedbackSamples,
       testRuns,
       activeRun,
     };

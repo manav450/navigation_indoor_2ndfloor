@@ -69,10 +69,26 @@ test("one matching calibrated router can identify a unique junction", () => {
   assert.deepEqual(matchWifiFingerprint(scan, singleRouterFingerprints), {
     status: "matched",
     junctionId: "J01",
-    scoreDb: 10,
+    scoreDb: 5,
     matchedAccessPoints: 1,
     marginDb: Infinity,
   });
+});
+
+test("missing routers in a trained fingerprint do not outweigh a strong observed match", () => {
+  const manyAccessPoints = Array.from({ length: 10 }, (_, index) => ({
+    bssid: `AA:BB:CC:DD:EE:${String(index).padStart(2, "0")}`,
+    samples: [-60],
+  }));
+  const match = matchWifiFingerprint(
+    [{ bssid: manyAccessPoints[0].bssid, rssi: -60 }],
+    [{ junctionId: "J01", accessPoints: manyAccessPoints }],
+  );
+
+  assert.equal(match.status, "matched");
+  assert.equal(match.junctionId, "J01");
+  assert.equal(match.scoreDb, 9);
+  assert.equal(match.matchedAccessPoints, 1);
 });
 
 test("a scan with no calibrated routers does not identify a location", () => {
@@ -144,6 +160,19 @@ test("the positioning provider accepts a Wi-Fi checkpoint update", () => {
 
   assert.equal(update.nodeId, "J01");
   assert.equal(update.source, "wifi");
+});
+
+test("the positioning provider records a user-confirmed Wi-Fi suggestion", () => {
+  const provider = new CheckpointPositioningProvider();
+  let update;
+  provider.start((value) => {
+    update = value;
+  });
+
+  provider.confirmCheckpoint("J01", "wifi-confirmed");
+
+  assert.equal(update.nodeId, "J01");
+  assert.equal(update.source, "wifi-confirmed");
 });
 
 test("continuous Wi-Fi tracking confirms two consecutive matches and resets on a mismatch", () => {

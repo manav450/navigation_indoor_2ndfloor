@@ -1,5 +1,5 @@
 const MIN_SHARED_ACCESS_POINTS = 1;
-const MISSING_ACCESS_POINT_PENALTY_DB = 20;
+const MAX_MISSING_ACCESS_POINT_PENALTY_DB = 10;
 const MAX_MATCH_SCORE_DB = 15;
 const MIN_MATCH_MARGIN_DB = 4;
 const REQUIRED_CONSECUTIVE_MATCHES = 2;
@@ -47,10 +47,11 @@ export function matchWifiFingerprint(scanResults, fingerprints) {
 
     let matchedAccessPoints = 0;
     let totalErrorDb = 0;
+    let missingAccessPoints = 0;
     for (const accessPoint of accessPoints) {
       const scannedRssi = scanByBssid.get(accessPoint.bssid);
       if (scannedRssi === undefined) {
-        totalErrorDb += MISSING_ACCESS_POINT_PENALTY_DB;
+        missingAccessPoints += 1;
       } else {
         matchedAccessPoints += 1;
         totalErrorDb += Math.abs(scannedRssi - accessPoint.rssi);
@@ -63,7 +64,10 @@ export function matchWifiFingerprint(scanResults, fingerprints) {
 
     rankedMatches.push({
       junctionId: fingerprint.junctionId,
-      scoreDb: totalErrorDb / accessPoints.length,
+      scoreDb:
+        totalErrorDb / matchedAccessPoints +
+        MAX_MISSING_ACCESS_POINT_PENALTY_DB *
+          (missingAccessPoints / accessPoints.length),
       matchedAccessPoints,
     });
   }
