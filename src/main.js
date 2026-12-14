@@ -12,10 +12,12 @@ import {
   getWifiMatchCandidate,
   getWifiScanResults,
   matchWifiFingerprint,
+  WifiMatchStabilizer,
 } from "./wifi-positioning.js";
 import wifiFingerprints from "./data/wifi-fingerprints.json";
 import {
   buildWifiFingerprints,
+  createWifiLearningState,
   loadWifiLearning,
   normalizeWifiScan,
   saveWifiLearning,
@@ -41,6 +43,7 @@ let wifiTrackingTimeout = null;
 let wifiScanOnResumeRequested = false;
 let wifiTrackingStatus = "Wi-Fi tracking is off.";
 let pendingWifiSuggestion = null;
+const wifiMatchStabilizer = new WifiMatchStabilizer();
 
 function updateWifiTrackingControls() {
   document
@@ -86,7 +89,12 @@ function scheduleNextWifiScan() {
     clearTimeout(wifiTrackingTimeout);
     wifiTrackingTimeout = null;
   }
-  if (!wifiTrackingEnabled || document.hidden || pendingWifiSuggestion) {
+  if (
+    !wifiTrackingEnabled ||
+    document.hidden ||
+    pendingWifiSuggestion ||
+    modalToken !== null
+  ) {
     return;
   }
 
@@ -115,6 +123,7 @@ function startWifiTracking() {
 
 function stopWifiTracking() {
   wifiTrackingEnabled = false;
+  wifiMatchStabilizer.reset();
   wifiScanOnResumeRequested = false;
   if (wifiTrackingTimeout !== null) {
     clearTimeout(wifiTrackingTimeout);
@@ -137,7 +146,7 @@ function locateWithWifi() {
 }
 
 async function scanWifiForLocation(isContinuous = false) {
-  if (wifiScanBusy || pendingWifiSuggestion) {
+  if (wifiScanBusy || pendingWifiSuggestion || modalToken !== null) {
     return;
   }
   wifiScanBusy = true;
@@ -155,6 +164,7 @@ async function scanWifiForLocation(isContinuous = false) {
 
     const scanResults = getWifiScanResults(res);
     if (res?.fresh === false) {
+      wifiMatchStabilizer.reset();
       const freshnessMessage = res.scanRequested
         ? "Android did not return fresh Wi-Fi results."
         : "Android could not start a fresh Wi-Fi scan.";
@@ -180,6 +190,7 @@ async function scanWifiForLocation(isContinuous = false) {
     );
     const learnedScan = normalizeWifiScan(scanResults);
     if (!learnedScan.length) {
+      wifiMatchStabilizer.reset();
       const message =
         "No usable Wi-Fi readings were returned. Check Wi-Fi and Location settings, then retry.";
       setWifiTrackingStatus(message);
@@ -193,6 +204,45 @@ async function scanWifiForLocation(isContinuous = false) {
     }
 
     const candidateMatch = getWifiMatchCandidate(match);
+    if (!isContinuous) {
+      wifiMatchStabilizer.reset();
+    } else if (match.status === "matched") {
+      const stability = wifiMatchStabilizer.observe(match);
+      const candidate = nodesById.get(match.junctionId);
+      if (stability.status === "pending") {
+        setWifiTrackingStatus(
+          `Strong Wi-Fi match at ${displayNodeId(candidate)}. Checking the next fresh scan before updating location.`,
+        );
+        setWifiScanDebugOutput(
+          `Detected ${scanResults.length} access points. Strong candidate ${displayNodeId(candidate)}; waiting for a second consecutive fresh match.\n\n${JSON.stringify(res, null, 2)}`,
+        );
+        return;
+      }
+
+      if (stability.newlyConfirmed && candidate?.type === "junction") {
+        confirmLocation(candidate.id, "wifi");
+        setWifiTrackingStatus(
+          `Wi-Fi location updated to ${displayNodeId(candidate)} after two consecutive strong scans.`,
+        );
+        setWifiScanDebugOutput(
+          `Detected ${scanResults.length} access points. Updated to ${displayNodeId(candidate)} after two consecutive strong matches.\n\n${JSON.stringify(res, null, 2)}`,
+        );
+        showToast(
+          `Wi-Fi location updated to ${displayNodeId(candidate)} after two strong scans.`,
+        );
+        return;
+      }
+
+      if (stability.status === "confirmed") {
+        setWifiTrackingStatus(
+          `Wi-Fi tracking continues at ${displayNodeId(candidate)}.`,
+        );
+        return;
+      }
+    } else {
+      wifiMatchStabilizer.reset();
+    }
+
     pendingWifiSuggestion = {
       scanResults: learnedScan,
       match,
@@ -224,6 +274,7 @@ async function scanWifiForLocation(isContinuous = false) {
   } catch (error) {
     const errorMessage = error?.message || String(error);
     if (isContinuous) {
+      wifiMatchStabilizer.reset();
       if (/permission|denied/i.test(errorMessage)) {
         wifiTrackingEnabled = false;
         wifiScanOnResumeRequested = false;
@@ -341,7 +392,7 @@ function confirmLocation(nodeId, source) {
   if (
     currentPage === "map" &&
     nodeId === state.destinationId &&
-    source !== "wifi-confirmed"
+    !["wifi", "wifi-confirmed"].includes(source)
   ) {
     showToast("Your starting point and destination must be different.");
     return false;
@@ -504,7 +555,7 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
             </button>
             <button class="button button-quiet" type="button" data-action="manual-location">Select manually</button>
           </div>
-          <p class="location-note">Wi-Fi suggests a junction after each scan. Confirm it or choose the correct junction; only confirmed scans update your location and teach the app.</p>
+          <p class="location-note">During continuous tracking, two strong scans using at least two routers can update your junction automatically. Weak or ambiguous suggestions ask you to confirm or correct them. Only scans you confirm or correct teach the app.</p>
           <div class="wifi-tracking-controls">
             <button class="button button-quiet" type="button" data-action="locate-wifi" ${wifiScanBusy ? "disabled" : ""}>
               ${wifiScanBusy ? "Scanning..." : "Update location once"}
@@ -513,6 +564,9 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
               ${wifiTrackingEnabled ? "Stop Wi-Fi tracking" : "Start Wi-Fi tracking"}
             </button>
           </div>
+          <button class="button button-quiet" type="button" data-action="clear-wifi-learning" ${wifiLearning.samples.length && !wifiScanBusy ? "" : "disabled"}>
+            Clear learned Wi-Fi scans (${wifiLearning.samples.length})
+          </button>
           <p class="wifi-tracking-status" data-wifi-tracking-status role="status" aria-live="polite">${escapeHtml(wifiTrackingStatus)}</p>
           <pre id="wifi-scan-debug" style="max-height: 180px; overflow: auto; font-size: 11px; background: #f4f5f7; padding: 8px; border-radius: 6px; margin-top: 8px;" ${wifiScanDebugOutput ? "" : "hidden"}>${escapeHtml(wifiScanDebugOutput)}</pre>
           ${current.verificationNote ? `<p class="location-note entrance-caveat">${escapeHtml(current.verificationNote)}</p>` : ""}
@@ -637,7 +691,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
             <p class="distance-caveat">${escapeHtml(graph.distanceNote)}${route?.edges.some((edge) => edge.kind === "entrance-access") ? " The entrance-at-J01 placement is user-specified and must be checked on site." : ""}</p>
           </section>
 
-          <div class="positioning-note">${icon("pin")}<span><strong>Walking?</strong> Start Wi-Fi tracking and confirm each suggested junction, or scan a junction QR for an exact checkpoint.</span></div>
+          <div class="positioning-note">${icon("pin")}<span><strong>Walking?</strong> Start Wi-Fi tracking for automatic repeated strong junction matches; confirm weak or ambiguous suggestions. Scan a junction QR for an exact checkpoint.</span></div>
         </section>
       </div>
     </main>
@@ -814,7 +868,7 @@ function openHelp() {
       </div>
       <div>
         <span>4</span>
-        <p>As you walk, <strong>start Wi-Fi tracking</strong> to receive suggestions about every 10 seconds while the app is in the foreground. Confirm or correct each suggested junction; only confirmed scans update your location and improve matching. QR scans confirm an exact junction.</p>
+        <p>As you walk, <strong>start Wi-Fi tracking</strong> to scan about every 10 seconds while the app is in the foreground. Two consecutive strong matches using at least two routers update your junction automatically; weak or ambiguous suggestions wait for your confirmation or correction. Only scans you confirm or correct are added to learning. QR scans confirm an exact checkpoint.</p>
       </div>
       <div>
         <span>5</span>
@@ -906,7 +960,9 @@ function openWifiSuggestionConfirmation() {
     ? pending.match.reason === "ambiguous"
       ? `The scan is close to both ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)} and ${displayNodeId(secondCandidate)} · ${escapeHtml(secondCandidate.name)}.`
       : pending.match.status === "matched"
-        ? `The strongest match is ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)}. Confirm it or select the junction where you are actually standing.`
+        ? pending.candidateMatch.matchedAccessPoints < 2
+          ? `Only one saved router matched ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)}. Confirm it or select the junction where you are actually standing.`
+          : `The strongest match is ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)}. Confirm it or select the junction where you are actually standing.`
         : `The strongest candidate is ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)}, but the readings are weak. Confirm it or select the junction where you are actually standing.`
     : "No saved junction matched this scan. Choose the junction where you are actually standing.";
   const scoreSummary = pending.candidateMatch
@@ -1009,6 +1065,43 @@ function skipWifiSuggestion() {
   });
 }
 
+function openWifiLearningResetConfirmation() {
+  if (wifiScanBusy || pendingWifiSuggestion) {
+    showToast("Wait for the current Wi-Fi scan or confirmation to finish first.");
+    return;
+  }
+  if (!wifiLearning.samples.length) {
+    showToast("There are no learned Wi-Fi scans to clear.");
+    return;
+  }
+
+  if (wifiTrackingTimeout !== null) {
+    clearTimeout(wifiTrackingTimeout);
+    wifiTrackingTimeout = null;
+  }
+  openModal(`
+    <h2>${icon("question")} Clear learned Wi-Fi scans?</h2>
+    <p class="modal-copy">This removes ${wifiLearning.samples.length} locally saved Wi-Fi scans, including any earlier mislabeled confirmations. Built-in fingerprints, your saved location, and route settings will remain. This cannot be undone.</p>
+    <button class="button button-dark modal-primary" type="button" data-action="confirm-clear-wifi-learning">Clear learned scans</button>
+    <button class="button button-quiet modal-primary" type="button" data-action="close-modal">Keep scans</button>
+  `);
+}
+
+function clearWifiLearning() {
+  const clearedCount = wifiLearning.samples.length;
+  if (!persistWifiLearning(createWifiLearningState())) {
+    showToast("Could not clear learned Wi-Fi scans from this device.");
+    return;
+  }
+
+  wifiMatchStabilizer.reset();
+  setWifiTrackingStatus(
+    `Cleared ${clearedCount} learned Wi-Fi scans. Built-in fingerprints remain available.`,
+  );
+  showToast("Learned Wi-Fi scans cleared. Built-in fingerprints are unchanged.");
+  void closeModal();
+}
+
 function persistWifiLearning(nextState) {
   try {
     saveWifiLearning(nextState);
@@ -1108,7 +1201,12 @@ async function closeModal() {
   if (modalToken === null) {
     modalRoot.innerHTML = "";
   }
-  if (dismissingWifiSuggestion && wifiTrackingEnabled && !document.hidden) {
+  if (
+    wifiTrackingEnabled &&
+    !document.hidden &&
+    !pendingWifiSuggestion &&
+    !wifiScanBusy
+  ) {
     scheduleNextWifiScan();
   }
 }
@@ -1148,6 +1246,10 @@ document.addEventListener("click", (event) => {
     confirmWifiSuggestion();
   } else if (action === "skip-wifi-suggestion") {
     skipWifiSuggestion();
+  } else if (action === "clear-wifi-learning") {
+    openWifiLearningResetConfirmation();
+  } else if (action === "confirm-clear-wifi-learning") {
+    clearWifiLearning();
   } else if (action === "toggle-wifi-tracking") {
     toggleWifiTracking();
   } else if (action === "manual-location") {
@@ -1260,6 +1362,7 @@ document.addEventListener("visibilitychange", () => {
   }
 
   if (document.hidden) {
+    wifiMatchStabilizer.reset();
     if (wifiTrackingTimeout !== null) {
       clearTimeout(wifiTrackingTimeout);
       wifiTrackingTimeout = null;

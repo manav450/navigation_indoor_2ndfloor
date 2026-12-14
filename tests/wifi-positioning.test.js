@@ -6,6 +6,7 @@ import {
   getWifiMatchCandidate,
   getWifiScanResults,
   matchWifiFingerprint,
+  WifiMatchStabilizer,
 } from "../src/wifi-positioning.js";
 
 const { fingerprints } = JSON.parse(
@@ -64,6 +65,70 @@ test("Wi-Fi suggestions include confident, weak, and ambiguous candidates", () =
       reason: "insufficient-overlap",
     }),
     null,
+  );
+});
+
+test("strong Wi-Fi matches auto-confirm only after two consecutive scans", () => {
+  const stabilizer = new WifiMatchStabilizer();
+  const first = stabilizer.observe({
+    status: "matched",
+    junctionId: "J01",
+    matchedAccessPoints: 2,
+  });
+  const second = stabilizer.observe({
+    status: "matched",
+    junctionId: "J01",
+    matchedAccessPoints: 2,
+  });
+  const third = stabilizer.observe({
+    status: "matched",
+    junctionId: "J01",
+    matchedAccessPoints: 2,
+  });
+
+  assert.equal(first.status, "pending");
+  assert.equal(second.status, "confirmed");
+  assert.equal(second.newlyConfirmed, true);
+  assert.equal(third.status, "confirmed");
+  assert.equal(third.newlyConfirmed, false);
+});
+
+test("a weak result or changed junction restarts the consecutive strong-match count", () => {
+  const stabilizer = new WifiMatchStabilizer();
+  const j01Match = {
+    status: "matched",
+    junctionId: "J01",
+    matchedAccessPoints: 2,
+  };
+
+  assert.equal(stabilizer.observe(j01Match).status, "pending");
+  assert.equal(stabilizer.observe({ status: "unmatched" }).status, "unmatched");
+  assert.equal(stabilizer.observe(j01Match).status, "pending");
+  assert.deepEqual(
+    stabilizer.observe({
+      status: "matched",
+      junctionId: "J02",
+      matchedAccessPoints: 2,
+    }),
+    {
+      status: "pending",
+      junctionId: "J02",
+      consecutiveMatches: 1,
+      newlyConfirmed: false,
+    },
+  );
+});
+
+test("one-router matches still require user confirmation", () => {
+  const stabilizer = new WifiMatchStabilizer();
+
+  assert.deepEqual(
+    stabilizer.observe({
+      status: "matched",
+      junctionId: "J01",
+      matchedAccessPoints: 1,
+    }),
+    { status: "unmatched", consecutiveMatches: 0 },
   );
 });
 

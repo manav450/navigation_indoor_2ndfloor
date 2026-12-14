@@ -132,3 +132,22 @@ test("new confirmed scans persist locally", () => {
   assert.equal(values.has(WIFI_LEARNING_STORAGE_KEY), true);
   assert.deepEqual(loadWifiLearning(storage), learned);
 });
+
+test("clearing learned scans preserves an empty local learning state", () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  };
+  const learned = createWifiLearningState();
+  learned.samples.push({
+    junctionId: "J01",
+    capturedAt: "2026-12-13T00:01:00.000Z",
+    scanResults: [{ bssid: "AA:BB:CC:DD:EE:01", rssi: -60 }],
+  });
+  saveWifiLearning(learned, storage);
+
+  saveWifiLearning(createWifiLearningState(), storage);
+
+  assert.deepEqual(loadWifiLearning(storage), createWifiLearningState());
+});
