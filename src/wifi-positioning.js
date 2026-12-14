@@ -2,7 +2,6 @@ const MIN_SHARED_ACCESS_POINTS = 1;
 const MAX_MISSING_ACCESS_POINT_PENALTY_DB = 10;
 const MAX_MATCH_SCORE_DB = 15;
 const MIN_MATCH_MARGIN_DB = 4;
-const REQUIRED_CONSECUTIVE_MATCHES = 2;
 
 function average(values) {
   const validValues = values.filter(Number.isFinite);
@@ -16,6 +15,13 @@ export function getWifiScanResults(response) {
     return response.scanResults;
   }
   return Array.isArray(response?.results) ? response.results : [];
+}
+
+export function getWifiMatchCandidate(match) {
+  if (match?.status === "matched") {
+    return match;
+  }
+  return match?.best ?? null;
 }
 
 export function matchWifiFingerprint(scanResults, fingerprints) {
@@ -99,39 +105,4 @@ export function matchWifiFingerprint(scanResults, fingerprints) {
   }
 
   return { status: "matched", ...best, marginDb };
-}
-
-export class WifiMatchStabilizer {
-  constructor() {
-    this.junctionId = null;
-    this.consecutiveMatches = 0;
-  }
-
-  observe(match) {
-    if (match?.status !== "matched" || !match.junctionId) {
-      this.reset();
-      return { status: "unmatched", consecutiveMatches: 0 };
-    }
-
-    if (match.junctionId === this.junctionId) {
-      this.consecutiveMatches += 1;
-    } else {
-      this.junctionId = match.junctionId;
-      this.consecutiveMatches = 1;
-    }
-
-    return {
-      status:
-        this.consecutiveMatches >= REQUIRED_CONSECUTIVE_MATCHES
-          ? "confirmed"
-          : "pending",
-      junctionId: this.junctionId,
-      consecutiveMatches: this.consecutiveMatches,
-    };
-  }
-
-  reset() {
-    this.junctionId = null;
-    this.consecutiveMatches = 0;
-  }
 }

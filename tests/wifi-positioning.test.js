@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { CheckpointPositioningProvider } from "../src/positioning.js";
 import {
+  getWifiMatchCandidate,
   getWifiScanResults,
   matchWifiFingerprint,
-  WifiMatchStabilizer,
 } from "../src/wifi-positioning.js";
 
 const { fingerprints } = JSON.parse(
@@ -34,6 +34,37 @@ test("Wi-Fi scans read the Android scanResults response and retain results compa
   assert.deepEqual(getWifiScanResults({ scanResults: scan }), scan);
   assert.deepEqual(getWifiScanResults({ results: scan }), scan);
   assert.deepEqual(getWifiScanResults({ scanResults: null }), []);
+});
+
+test("Wi-Fi suggestions include confident, weak, and ambiguous candidates", () => {
+  const confident = {
+    status: "matched",
+    junctionId: "J01",
+    scoreDb: 2,
+    matchedAccessPoints: 3,
+  };
+  const weak = {
+    status: "unmatched",
+    reason: "weak-match",
+    best: { junctionId: "J02", scoreDb: 18, matchedAccessPoints: 2 },
+  };
+  const ambiguous = {
+    status: "unmatched",
+    reason: "ambiguous",
+    best: { junctionId: "J03", scoreDb: 5, matchedAccessPoints: 2 },
+    secondBest: { junctionId: "J04", scoreDb: 6, matchedAccessPoints: 2 },
+  };
+
+  assert.equal(getWifiMatchCandidate(confident), confident);
+  assert.equal(getWifiMatchCandidate(weak), weak.best);
+  assert.equal(getWifiMatchCandidate(ambiguous), ambiguous.best);
+  assert.equal(
+    getWifiMatchCandidate({
+      status: "unmatched",
+      reason: "insufficient-overlap",
+    }),
+    null,
+  );
 });
 
 test("a scan matching a calibrated junction updates to that junction", () => {
@@ -173,23 +204,4 @@ test("the positioning provider records a user-confirmed Wi-Fi suggestion", () =>
 
   assert.equal(update.nodeId, "J01");
   assert.equal(update.source, "wifi-confirmed");
-});
-
-test("continuous Wi-Fi tracking confirms two consecutive matches and resets on a mismatch", () => {
-  const stabilizer = new WifiMatchStabilizer();
-  const j01Match = { status: "matched", junctionId: "J01" };
-
-  assert.deepEqual(stabilizer.observe(j01Match), {
-    status: "pending",
-    junctionId: "J01",
-    consecutiveMatches: 1,
-  });
-  assert.equal(stabilizer.observe(j01Match).status, "confirmed");
-  assert.equal(stabilizer.observe({ status: "unmatched" }).status, "unmatched");
-  assert.equal(stabilizer.observe(j01Match).status, "pending");
-  assert.deepEqual(stabilizer.observe({ status: "matched", junctionId: "J02" }), {
-    status: "pending",
-    junctionId: "J02",
-    consecutiveMatches: 1,
-  });
 });

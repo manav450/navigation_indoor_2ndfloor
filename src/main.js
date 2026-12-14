@@ -9,20 +9,17 @@ import { CheckpointPositioningProvider } from "./positioning.js";
 import { loadSavedState, saveState } from "./storage.js";
 import { renderMap, setupMapControls } from "./map.js";
 import {
+  getWifiMatchCandidate,
   getWifiScanResults,
   matchWifiFingerprint,
-  WifiMatchStabilizer,
 } from "./wifi-positioning.js";
 import wifiFingerprints from "./data/wifi-fingerprints.json";
 import {
   buildWifiFingerprints,
-  createWifiTrainingState,
-  findWifiJunctionRoute,
-  loadWifiTraining,
-  normalizeWifiTrainingScan,
-  saveWifiTraining,
-  WIFI_TRAINING_REQUIRED_WALKS,
-} from "./wifi-training.js";
+  loadWifiLearning,
+  normalizeWifiScan,
+  saveWifiLearning,
+} from "./wifi-learning.js";
 import brandLogoUrl from "./assets/vaidyamritam-navigo-logo.png";
 import { registerPlugin } from "@capacitor/core";
 import "./styles.css";
@@ -33,13 +30,10 @@ const toastRoot = document.querySelector("#toast-root");
 const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
 const state = loadSavedState(graph);
 const positioning = new CheckpointPositioningProvider();
-let wifiTrainingState = loadWifiTraining();
-let wifiTrainingBusy = false;
-let wifiTrainingNotice = "";
+let wifiLearning = loadWifiLearning();
 
 const WifiScanner = registerPlugin("WifiScanner");
 const WIFI_SCAN_INTERVAL_MS = 10_000;
-const wifiMatchStabilizer = new WifiMatchStabilizer();
 let wifiScanDebugOutput = "";
 let wifiScanBusy = false;
 let wifiTrackingEnabled = false;
@@ -108,7 +102,6 @@ function startWifiTracking() {
   }
 
   wifiTrackingEnabled = true;
-  wifiMatchStabilizer.reset();
   setWifiTrackingStatus(
     document.hidden
       ? "Tracking paused while the app is in the background."
@@ -127,7 +120,6 @@ function stopWifiTracking() {
     clearTimeout(wifiTrackingTimeout);
     wifiTrackingTimeout = null;
   }
-  wifiMatchStabilizer.reset();
   setWifiTrackingStatus("Wi-Fi tracking is off.");
   showToast("Wi-Fi tracking stopped.");
 }
@@ -141,7 +133,6 @@ function toggleWifiTracking() {
 }
 
 function locateWithWifi() {
-  wifiMatchStabilizer.reset();
   void scanWifiForLocation(false);
 }
 
@@ -167,7 +158,6 @@ async function scanWifiForLocation(isContinuous = false) {
       const freshnessMessage = res.scanRequested
         ? "Android did not return fresh Wi-Fi results."
         : "Android could not start a fresh Wi-Fi scan.";
-      wifiMatchStabilizer.reset();
       if (isContinuous) {
         setWifiTrackingStatus(
           "Waiting for a fresh Wi-Fi scan. Android may throttle scans; tracking will retry.",
@@ -185,120 +175,55 @@ async function scanWifiForLocation(isContinuous = false) {
       scanResults,
       buildWifiFingerprints(
         wifiFingerprints.fingerprints,
-        wifiTrainingState.samples,
-        wifiTrainingState.feedbackSamples,
+        wifiLearning.samples,
       ),
     );
-    let matchSummary;
-
-    if (
-      match.status === "unmatched" &&
-      scanResults.length > 0 &&
-      (["weak-match", "ambiguous"].includes(match.reason) ||
-        match.reason === "insufficient-overlap")
-    ) {
-      const candidate = match.best
-        ? nodesById.get(match.best.junctionId)
-        : null;
-      const secondCandidate =
-        match.reason === "ambiguous" && match.secondBest
-          ? nodesById.get(match.secondBest.junctionId)
-          : null;
-      wifiMatchStabilizer.reset();
-      pendingWifiSuggestion = {
-        scanResults: normalizeWifiTrainingScan(scanResults),
-        match,
-      };
-      matchSummary = candidate
-        ? match.reason === "ambiguous"
-          ? `Ambiguous suggestion: ${displayNodeId(candidate)} or ${displayNodeId(secondCandidate)}; waiting for your confirmation.`
-          : `Weak suggestion: ${displayNodeId(candidate)}; waiting for your confirmation.`
-        : "No calibrated junction candidate; waiting for you to label this scan.";
-      setWifiTrackingStatus(candidate
-        ? `Wi-Fi suggests ${displayNodeId(candidate)}. Confirm or correct the junction to update and learn this scan.`
-        : "Wi-Fi found no calibrated match. Choose the actual junction to update and learn this scan.",
-      );
+    const learnedScan = normalizeWifiScan(scanResults);
+    if (!learnedScan.length) {
+      const message =
+        "No usable Wi-Fi readings were returned. Check Wi-Fi and Location settings, then retry.";
+      setWifiTrackingStatus(message);
       setWifiScanDebugOutput(
-        `Detected ${scanResults.length} access points. ${matchSummary}\n\n${JSON.stringify(res, null, 2)}`,
+        `Detected ${scanResults.length} access points, but none had usable BSSID/RSSI values.\n\n${JSON.stringify(res, null, 2)}`,
       );
-      openWifiSuggestionConfirmation();
+      if (!isContinuous) {
+        showToast(message);
+      }
       return;
     }
 
-    if (match.status === "matched") {
-      const confirmation = isContinuous
-        ? wifiMatchStabilizer.observe(match)
-        : { status: "confirmed", junctionId: match.junctionId };
-      const node = nodesById.get(match.junctionId);
-
-      if (confirmation.status === "pending") {
-        matchSummary = `Possible match at ${displayNodeId(node)}; waiting for a second scan.`;
-        setWifiTrackingStatus(
-          `Possible location: ${displayNodeId(node)}. Confirming on the next scan.`,
-        );
-      } else if (state.currentLocationId === node.id) {
-        matchSummary = `Confirmed ${displayNodeId(node)} · ${node.name}.`;
-        if (isContinuous) {
-          setWifiTrackingStatus(
-            `Tracking ${displayNodeId(node)} · ${node.name}. Next scan in about 10 seconds.`,
-          );
-        }
-      } else if (
-        isContinuous &&
-        currentPage === "map" &&
-        node.id === state.destinationId
-      ) {
-        wifiMatchStabilizer.reset();
-        matchSummary = `Detected destination ${displayNodeId(node)}; keeping the active route unchanged.`;
-        setWifiTrackingStatus(
-          "Wi-Fi matches the destination. Change the route to set it as your current point.",
-        );
-      } else if (confirmLocation(node.id, "wifi")) {
-        matchSummary = `Matched ${displayNodeId(node)} · ${node.name} (score ${match.scoreDb.toFixed(1)} dB).`;
-        showToast(`Wi-Fi location updated: ${displayNodeId(node)} · ${node.name}`);
-        if (isContinuous) {
-          setWifiTrackingStatus(
-            `Tracking ${displayNodeId(node)} · ${node.name}. Next scan in about 10 seconds.`,
-          );
-        }
-      } else {
-        wifiMatchStabilizer.reset();
-        matchSummary = `Matched ${displayNodeId(node)}, but the current location was not changed.`;
-        setWifiTrackingStatus("Match conflicts with the active destination; location unchanged.");
-      }
-    } else {
-      if (isContinuous) {
-        wifiMatchStabilizer.reset();
-        setWifiTrackingStatus(
-          match.reason === "ambiguous"
-            ? "Wi-Fi readings are ambiguous; keeping the last location."
-            : match.reason === "weak-match"
-              ? "Wi-Fi readings are weak; keeping the last location."
-              : scanResults.length === 0
-                ? "No Wi-Fi results returned; check Wi-Fi and Location settings."
-              : "Not enough calibrated routers detected; keeping the last location.",
-        );
-      }
-      matchSummary =
-        match.reason === "ambiguous"
-          ? `Ambiguous Wi-Fi match near ${match.best.junctionId} and ${match.secondBest.junctionId}; location unchanged.`
-          : match.reason === "weak-match"
-            ? `Wi-Fi readings do not closely match a calibrated junction; location unchanged.`
-            : scanResults.length === 0
-              ? `No Wi-Fi results returned; location unchanged.`
-              : `Not enough calibrated routers detected; location unchanged.`;
-      if (!isContinuous) {
-        showToast("Wi-Fi could not confirm a location. Scan again or use QR/manual selection.");
-      }
-    }
-
+    const candidateMatch = getWifiMatchCandidate(match);
+    pendingWifiSuggestion = {
+      scanResults: learnedScan,
+      match,
+      candidateMatch,
+    };
+    const candidate = candidateMatch
+      ? nodesById.get(candidateMatch.junctionId)
+      : null;
+    const secondCandidate =
+      match.status === "unmatched" && match.secondBest
+        ? nodesById.get(match.secondBest.junctionId)
+        : null;
+    const matchSummary = candidate
+      ? match.status === "matched"
+        ? `Suggestion: ${displayNodeId(candidate)} · ${candidate.name} (score ${match.scoreDb.toFixed(1)} dB); waiting for confirmation.`
+        : match.reason === "ambiguous" && secondCandidate
+          ? `Ambiguous suggestion: ${displayNodeId(candidate)} or ${displayNodeId(secondCandidate)}; waiting for confirmation.`
+          : `Weak suggestion: ${displayNodeId(candidate)}; waiting for confirmation.`
+      : "No saved junction matches this scan; waiting for you to choose the actual junction.";
+    setWifiTrackingStatus(
+      candidate
+        ? `Wi-Fi suggests ${displayNodeId(candidate)}. Confirm or correct your location.`
+        : "No Wi-Fi location candidate; choose your actual junction to confirm and teach the app.",
+    );
     setWifiScanDebugOutput(
       `Detected ${scanResults.length} access points. ${matchSummary}\n\n${JSON.stringify(res, null, 2)}`,
     );
+    openWifiSuggestionConfirmation();
   } catch (error) {
     const errorMessage = error?.message || String(error);
     if (isContinuous) {
-      wifiMatchStabilizer.reset();
       if (/permission|denied/i.test(errorMessage)) {
         wifiTrackingEnabled = false;
         wifiScanOnResumeRequested = false;
@@ -420,9 +345,6 @@ function confirmLocation(nodeId, source) {
   ) {
     showToast("Your starting point and destination must be different.");
     return false;
-  }
-  if (source !== "wifi") {
-    wifiMatchStabilizer.reset();
   }
   positioning.confirmCheckpoint(nodeId, source);
   return true;
@@ -582,7 +504,7 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
             </button>
             <button class="button button-quiet" type="button" data-action="manual-location">Select manually</button>
           </div>
-          <p class="location-note">Confident Wi-Fi matches update automatically; weak or ambiguous suggestions wait for your confirmation before updating.</p>
+          <p class="location-note">Wi-Fi suggests a junction after each scan. Confirm it or choose the correct junction; only confirmed scans update your location and teach the app.</p>
           <div class="wifi-tracking-controls">
             <button class="button button-quiet" type="button" data-action="locate-wifi" ${wifiScanBusy ? "disabled" : ""}>
               ${wifiScanBusy ? "Scanning..." : "Update location once"}
@@ -592,7 +514,6 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
             </button>
           </div>
           <p class="wifi-tracking-status" data-wifi-tracking-status role="status" aria-live="polite">${escapeHtml(wifiTrackingStatus)}</p>
-          <button class="button button-quiet wifi-training-open" type="button" data-action="wifi-training-open">Wi-Fi training</button>
           <pre id="wifi-scan-debug" style="max-height: 180px; overflow: auto; font-size: 11px; background: #f4f5f7; padding: 8px; border-radius: 6px; margin-top: 8px;" ${wifiScanDebugOutput ? "" : "hidden"}>${escapeHtml(wifiScanDebugOutput)}</pre>
           ${current.verificationNote ? `<p class="location-note entrance-caveat">${escapeHtml(current.verificationNote)}</p>` : ""}
         </section>
@@ -716,7 +637,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
             <p class="distance-caveat">${escapeHtml(graph.distanceNote)}${route?.edges.some((edge) => edge.kind === "entrance-access") ? " The entrance-at-J01 placement is user-specified and must be checked on site." : ""}</p>
           </section>
 
-          <div class="positioning-note">${icon("pin")}<span><strong>Walking?</strong> Start Wi-Fi tracking for approximate updates, or scan a junction QR to confirm the exact point.</span></div>
+          <div class="positioning-note">${icon("pin")}<span><strong>Walking?</strong> Start Wi-Fi tracking and confirm each suggested junction, or scan a junction QR for an exact checkpoint.</span></div>
         </section>
       </div>
     </main>
@@ -893,7 +814,7 @@ function openHelp() {
       </div>
       <div>
         <span>4</span>
-        <p>As you walk, <strong>start Wi-Fi tracking</strong> for an estimate about every 10 seconds while the app is in the foreground. Two consistent scans are required before the point changes; QR scans confirm an exact junction.</p>
+        <p>As you walk, <strong>start Wi-Fi tracking</strong> to receive suggestions about every 10 seconds while the app is in the foreground. Confirm or correct each suggested junction; only confirmed scans update your location and improve matching. QR scans confirm an exact junction.</p>
       </div>
       <div>
         <span>5</span>
@@ -966,7 +887,9 @@ function openWifiSuggestionConfirmation() {
   if (!pending) {
     return;
   }
-  const candidate = nodesById.get(pending.match.best.junctionId);
+  const candidate = pending.candidateMatch
+    ? nodesById.get(pending.candidateMatch.junctionId)
+    : null;
   const secondCandidate =
     pending.match.reason === "ambiguous"
       ? nodesById.get(pending.match.secondBest.junctionId)
@@ -982,10 +905,12 @@ function openWifiSuggestionConfirmation() {
   const reason = candidate
     ? pending.match.reason === "ambiguous"
       ? `The scan is close to both ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)} and ${displayNodeId(secondCandidate)} · ${escapeHtml(secondCandidate.name)}.`
-      : `The strongest candidate is ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)}, but the readings are weak.`
-    : "No calibrated junction matched this scan. Choose the junction you are actually at to update the location and teach the app.";
-  const scoreSummary = pending.match.best
-    ? `RSSI match score: ${pending.match.best.scoreDb.toFixed(1)} dB · ${pending.match.best.matchedAccessPoints} shared router${pending.match.best.matchedAccessPoints === 1 ? "" : "s"}.`
+      : pending.match.status === "matched"
+        ? `The strongest match is ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)}. Confirm it or select the junction where you are actually standing.`
+        : `The strongest candidate is ${displayNodeId(candidate)} · ${escapeHtml(candidate.name)}, but the readings are weak. Confirm it or select the junction where you are actually standing.`
+    : "No saved junction matched this scan. Choose the junction where you are actually standing.";
+  const scoreSummary = pending.candidateMatch
+    ? `RSSI match score: ${pending.candidateMatch.scoreDb.toFixed(1)} dB · ${pending.candidateMatch.matchedAccessPoints} shared router${pending.candidateMatch.matchedAccessPoints === 1 ? "" : "s"}.`
     : "No calibrated router overlap was found in this scan.";
   const content = `
     <h2>${icon("pin")} Confirm Wi-Fi location</h2>
@@ -1003,6 +928,20 @@ function openWifiSuggestionConfirmation() {
   document
     .querySelector(".modal-card")
     ?.classList.add("wifi-suggestion-confirmation");
+  if (!candidate) {
+    const select = document.querySelector("#wifi-suggestion-junction");
+    const confirmButton = document.querySelector(
+      '[data-action="confirm-wifi-suggestion"]',
+    );
+    if (confirmButton) {
+      confirmButton.disabled = true;
+    }
+    select?.addEventListener("change", () => {
+      if (confirmButton) {
+        confirmButton.disabled = !select.value;
+      }
+    });
+  }
 }
 
 function confirmWifiSuggestion() {
@@ -1021,25 +960,22 @@ function confirmWifiSuggestion() {
 
   const confirmedAt = new Date().toISOString();
   const nextState = {
-    ...wifiTrainingState,
-    feedbackSamples: [
-      ...wifiTrainingState.feedbackSamples,
+    ...wifiLearning,
+    samples: [
+      ...wifiLearning.samples,
       {
         junctionId,
         capturedAt: confirmedAt,
         scanResults: pending.scanResults,
-        suggestedJunctionId: pending.match.best?.junctionId ?? null,
-        matchReason: pending.match.reason,
       },
     ],
   };
-  if (!persistWifiTrainingState(nextState)) {
-    showToast(wifiTrainingNotice);
+  if (!persistWifiLearning(nextState)) {
+    showToast("Could not save this confirmed scan on the device. Free up storage and try again.");
     return;
   }
 
   pendingWifiSuggestion = null;
-  wifiMatchStabilizer.reset();
   const locationUpdated = confirmLocation(junctionId, "wifi-confirmed");
   if (locationUpdated) {
     setWifiTrackingStatus(
@@ -1065,8 +1001,7 @@ function skipWifiSuggestion() {
     return;
   }
   pendingWifiSuggestion = null;
-  wifiMatchStabilizer.reset();
-  setWifiTrackingStatus("Wi-Fi suggestion skipped; location and training unchanged.");
+  setWifiTrackingStatus("Wi-Fi suggestion skipped; location unchanged.");
   void closeModal().then(() => {
     if (wifiTrackingEnabled && !document.hidden) {
       scheduleNextWifiScan();
@@ -1074,459 +1009,15 @@ function skipWifiSuggestion() {
   });
 }
 
-function persistWifiTrainingState(nextState) {
+function persistWifiLearning(nextState) {
   try {
-    saveWifiTraining(nextState);
-    wifiTrainingState = nextState;
+    saveWifiLearning(nextState);
+    wifiLearning = nextState;
     return true;
   } catch (error) {
-    console.error("Could not save Wi-Fi training data on this device.", error);
-    wifiTrainingNotice =
-      "Could not save training data on this device. Free up storage and try again.";
+    console.error("Could not save confirmed Wi-Fi scan on this device.", error);
     return false;
   }
-}
-
-function openWifiTraining() {
-  if (wifiScanBusy || wifiTrainingBusy) {
-    showToast("Wait for the current Wi-Fi scan to finish before training.");
-    return;
-  }
-  if (wifiTrackingEnabled) {
-    stopWifiTracking();
-  }
-  wifiTrainingNotice = "";
-  renderWifiTrainingModal();
-}
-
-function renderWifiTrainingModal() {
-  const junctions = [...nodesById.values()]
-    .filter((node) => node.type === "junction")
-    .sort((left, right) => left.id.localeCompare(right.id));
-  const options = junctions
-    .map(
-      (node) =>
-        `<option value="${node.id}">${displayNodeId(node)} — ${escapeHtml(node.name)}</option>`,
-    )
-    .join("");
-  const activeRun = wifiTrainingState.activeRun;
-  const activeRoute = wifiTrainingState.routes.find(
-    (route) => route.id === activeRun?.routeId,
-  );
-  const activeCheckpointId =
-    activeRun?.checkpoints[activeRun.checkpointIndex] ?? null;
-  const activeCheckpoint = activeCheckpointId
-    ? nodesById.get(activeCheckpointId)
-    : null;
-
-  const routeCards = wifiTrainingState.routes.length
-    ? wifiTrainingState.routes
-        .map((route) => {
-          const start = nodesById.get(route.startId);
-          const end = nodesById.get(route.endId);
-          const checkpoints = route.checkpoints
-            .map((id) => displayNodeId(nodesById.get(id)))
-            .join(" → ");
-          const latestTest = wifiTrainingState.testRuns
-            .filter((run) => run.routeId === route.id)
-            .slice(-1)[0];
-          const latestAccuracy = latestTest?.results.length
-            ? `${latestTest.results.filter((result) => result.correct).length}/${latestTest.results.length} junctions matched in the latest test: ${latestTest.results
-                .map((result) => {
-                  const expected = displayNodeId(nodesById.get(result.expectedJunctionId));
-                  const predicted = result.predictedJunctionId
-                    ? displayNodeId(nodesById.get(result.predictedJunctionId))
-                    : "no match";
-                  return `${expected} → ${predicted}`;
-                })
-                .join(" · ")}`
-            : "";
-          const isActive = activeRun?.routeId === route.id;
-          const canRemove =
-            route.completedWalks === 0 &&
-            !wifiTrainingState.samples.some((sample) => sample.routeId === route.id) &&
-            !wifiTrainingState.testRuns.some((run) => run.routeId === route.id);
-          const runControls =
-            activeRun || wifiTrainingBusy
-              ? ""
-              : `
-                <div class="wifi-training-actions">
-                  <button class="button button-dark" type="button" data-action="wifi-training-start" data-route-id="${route.id}">
-                    ${route.completedWalks < WIFI_TRAINING_REQUIRED_WALKS ? `Start walk ${route.completedWalks + 1} of ${WIFI_TRAINING_REQUIRED_WALKS}` : `Add training walk ${route.completedWalks + 1}`}
-                  </button>
-                  ${route.completedWalks >= WIFI_TRAINING_REQUIRED_WALKS ? `<button class="button button-quiet" type="button" data-action="wifi-training-test" data-route-id="${route.id}">Start fresh test</button>` : ""}
-                  ${canRemove ? `<button class="button button-quiet" type="button" data-action="wifi-training-remove-route" data-route-id="${route.id}">Remove route</button>` : ""}
-                </div>
-              `;
-
-          return `
-            <article class="wifi-training-route">
-              <div>
-                <strong>${displayNodeId(start)} → ${displayNodeId(end)}</strong>
-                <small>${checkpoints}</small>
-                <small>Training walks: ${route.completedWalks}/${WIFI_TRAINING_REQUIRED_WALKS}${route.completedWalks > WIFI_TRAINING_REQUIRED_WALKS ? ` (+${route.completedWalks - WIFI_TRAINING_REQUIRED_WALKS} extra)` : ""}</small>
-                ${latestAccuracy ? `<small>${escapeHtml(latestAccuracy)}</small>` : ""}
-              </div>
-              ${isActive ? `<span class="wifi-training-active-label">IN PROGRESS</span>` : runControls}
-            </article>
-          `;
-        })
-        .join("")
-    : `<p class="wifi-training-empty">Add a junction-to-junction route to begin.</p>`;
-
-  const activePanel =
-    activeRun && activeRoute && activeCheckpoint
-      ? `
-        <section class="wifi-training-current" aria-live="polite">
-          <strong>${activeRun.mode === "training" ? `Training walk ${activeRun.walkNumber}` : `Fresh test ${activeRun.attemptNumber}`}</strong>
-          <p>Go to <b>${displayNodeId(activeCheckpoint)}</b> · ${escapeHtml(activeCheckpoint.name)}, stop there, then confirm by tapping the scan button.</p>
-          <small>Checkpoint ${activeRun.checkpointIndex + 1} of ${activeRun.checkpoints.length}: ${activeRun.checkpoints.map((id) => displayNodeId(nodesById.get(id))).join(" → ")}</small>
-          <button class="button button-dark modal-primary" type="button" data-action="wifi-training-capture" ${wifiTrainingBusy ? "disabled" : ""}>
-            ${wifiTrainingBusy ? "Scanning..." : activeRun.mode === "training" ? `I'm at ${displayNodeId(activeCheckpoint)} — save sample` : `I'm at ${displayNodeId(activeCheckpoint)} — test Wi-Fi`}
-          </button>
-          <button class="button button-quiet modal-primary" type="button" data-action="wifi-training-cancel" ${wifiTrainingBusy ? "disabled" : ""}>Discard this run</button>
-        </section>
-      `
-      : "";
-
-  const content = `
-    <div class="wifi-training-content">
-      <h2>${icon("nav")} Wi-Fi Training</h2>
-      <p class="modal-copy">Choose a junction-to-junction route. Walk it five times, stopping at every listed junction and confirming the label before each scan. Afterward, run a separate fresh test. Confirmed training samples are saved on this phone and are used for Wi-Fi matching; test scans are never added to training.</p>
-      ${activePanel}
-      ${
-        activeRun
-          ? ""
-          : `
-            <div class="wifi-training-route-form">
-              <label class="field-label" for="wifi-training-start">START JUNCTION</label>
-              <select id="wifi-training-start" class="modal-select">${options}</select>
-              <label class="field-label" for="wifi-training-end">END JUNCTION</label>
-              <select id="wifi-training-end" class="modal-select">${options}</select>
-              <button class="button button-quiet modal-primary" type="button" data-action="wifi-training-add-route">Add route</button>
-            </div>
-          `
-      }
-      <section class="wifi-training-routes">
-        <h3>Training routes</h3>
-        ${routeCards}
-      </section>
-      <p class="wifi-training-notice" role="status" aria-live="polite">${escapeHtml(wifiTrainingNotice)}</p>
-      <button class="button button-quiet modal-primary" type="button" data-action="wifi-training-export">Export local training data (${wifiTrainingState.samples.length + wifiTrainingState.feedbackSamples.length} samples)</button>
-      <p class="wifi-training-privacy">Raw BSSID/RSSI readings stay in local app storage until you export them.</p>
-    </div>
-  `;
-
-  openModal(content);
-  document.querySelector(".modal-card")?.classList.add("wifi-training-modal");
-  if (!wifiTrainingState.routes.length) {
-    const endSelect = document.querySelector("#wifi-training-end");
-    if (endSelect) {
-      endSelect.value =
-        junctions.find((node) => node.id !== junctions[0]?.id)?.id ?? "";
-    }
-  }
-}
-
-function addWifiTrainingRoute() {
-  const startId = document.querySelector("#wifi-training-start")?.value;
-  const endId = document.querySelector("#wifi-training-end")?.value;
-  const checkpoints = findWifiJunctionRoute(graph, startId, endId);
-  if (!checkpoints) {
-    wifiTrainingNotice = "Choose two different junctions connected by a corridor route.";
-    renderWifiTrainingModal();
-    return;
-  }
-
-  const routeId = `${startId}-${endId}`;
-  if (wifiTrainingState.routes.some((route) => route.id === routeId)) {
-    wifiTrainingNotice = "That route is already in your training list.";
-    renderWifiTrainingModal();
-    return;
-  }
-
-  const route = {
-    id: routeId,
-    startId,
-    endId,
-    checkpoints,
-    completedWalks: 0,
-    testAttempts: 0,
-  };
-  const nextState = {
-    ...wifiTrainingState,
-    routes: [...wifiTrainingState.routes, route],
-  };
-  if (persistWifiTrainingState(nextState)) {
-    wifiTrainingNotice = `Added route with ${checkpoints.length} junction checkpoints.`;
-  }
-  renderWifiTrainingModal();
-}
-
-function removeWifiTrainingRoute(routeId) {
-  const route = wifiTrainingState.routes.find((entry) => entry.id === routeId);
-  if (
-    !route ||
-    wifiTrainingState.activeRun?.routeId === routeId ||
-    route.completedWalks > 0 ||
-    wifiTrainingState.samples.some((sample) => sample.routeId === routeId) ||
-    wifiTrainingState.testRuns.some((run) => run.routeId === routeId)
-  ) {
-    wifiTrainingNotice = "Routes with saved training data cannot be removed.";
-    renderWifiTrainingModal();
-    return;
-  }
-
-  const nextState = {
-    ...wifiTrainingState,
-    routes: wifiTrainingState.routes.filter((entry) => entry.id !== routeId),
-  };
-  if (persistWifiTrainingState(nextState)) {
-    wifiTrainingNotice = "The unused route was removed.";
-  }
-  renderWifiTrainingModal();
-}
-
-function startWifiTrainingRun(routeId, mode) {
-  if (wifiTrainingState.activeRun) {
-    wifiTrainingNotice = "Finish or discard the active run first.";
-    renderWifiTrainingModal();
-    return;
-  }
-  const route = wifiTrainingState.routes.find((entry) => entry.id === routeId);
-  if (!route) {
-    wifiTrainingNotice = "That training route is no longer available.";
-    renderWifiTrainingModal();
-    return;
-  }
-  if (
-    mode === "test" &&
-    route.completedWalks < WIFI_TRAINING_REQUIRED_WALKS
-  ) {
-    wifiTrainingNotice = `Complete ${WIFI_TRAINING_REQUIRED_WALKS} full training walks before testing this route.`;
-    renderWifiTrainingModal();
-    return;
-  }
-
-  const attemptNumber = route.testAttempts + 1;
-  const run = {
-    routeId,
-    mode,
-    checkpoints: route.checkpoints,
-    checkpointIndex: 0,
-    ...(mode === "training"
-      ? { walkNumber: route.completedWalks + 1 }
-      : { attemptNumber, testRunId: `${routeId}-test-${attemptNumber}` }),
-  };
-  const nextState = {
-    ...wifiTrainingState,
-    activeRun: run,
-    testRuns:
-      mode === "test"
-        ? [
-            ...wifiTrainingState.testRuns,
-            {
-              id: run.testRunId,
-              routeId,
-              attemptNumber,
-              startedAt: new Date().toISOString(),
-              results: [],
-              completedAt: null,
-            },
-          ]
-        : wifiTrainingState.testRuns,
-  };
-  if (persistWifiTrainingState(nextState)) {
-    wifiTrainingNotice = "";
-  }
-  renderWifiTrainingModal();
-}
-
-function cancelWifiTrainingRun() {
-  const activeRun = wifiTrainingState.activeRun;
-  if (!activeRun || wifiTrainingBusy) {
-    return;
-  }
-  const nextState = {
-    ...wifiTrainingState,
-    samples:
-      activeRun.mode === "training"
-        ? wifiTrainingState.samples.filter(
-            (sample) =>
-              sample.routeId !== activeRun.routeId ||
-              sample.walkNumber !== activeRun.walkNumber,
-          )
-        : wifiTrainingState.samples,
-    testRuns:
-      activeRun.mode === "test"
-        ? wifiTrainingState.testRuns.filter(
-            (run) => run.id !== activeRun.testRunId,
-          )
-        : wifiTrainingState.testRuns,
-    activeRun: null,
-  };
-  if (persistWifiTrainingState(nextState)) {
-    wifiTrainingNotice = "The incomplete run was discarded.";
-  }
-  renderWifiTrainingModal();
-}
-
-async function captureWifiTrainingCheckpoint() {
-  const activeRun = wifiTrainingState.activeRun;
-  const route = wifiTrainingState.routes.find(
-    (entry) => entry.id === activeRun?.routeId,
-  );
-  const junctionId = activeRun?.checkpoints[activeRun.checkpointIndex];
-  if (!activeRun || !route || !junctionId || wifiTrainingBusy) {
-    return;
-  }
-
-  wifiTrainingBusy = true;
-  wifiTrainingNotice = "Scanning Wi-Fi. Stay still at this junction...";
-  renderWifiTrainingModal();
-  try {
-    const response = await WifiScanner.scan();
-    if (response?.fresh === false) {
-      wifiTrainingNotice = response.scanRequested
-        ? "Android did not return fresh Wi-Fi results. Wait briefly, then retry this junction."
-        : "Android could not start a fresh Wi-Fi scan. Check Wi-Fi, then retry this junction.";
-      return;
-    }
-    const scanResults = normalizeWifiTrainingScan(
-      getWifiScanResults(response),
-    );
-    if (!scanResults.length) {
-      wifiTrainingNotice =
-        "No usable Wi-Fi readings were returned. Check Wi-Fi and Location permissions, then try this junction again.";
-      return;
-    }
-
-    const currentRun = wifiTrainingState.activeRun;
-    if (
-      !currentRun ||
-      currentRun.routeId !== activeRun.routeId ||
-      currentRun.mode !== activeRun.mode ||
-      currentRun.checkpointIndex !== activeRun.checkpointIndex
-    ) {
-      return;
-    }
-
-    const capturedAt = new Date().toISOString();
-    const isLastCheckpoint =
-      activeRun.checkpointIndex === activeRun.checkpoints.length - 1;
-    let nextState = {
-      ...wifiTrainingState,
-      activeRun: isLastCheckpoint
-        ? null
-        : {
-            ...activeRun,
-            checkpointIndex: activeRun.checkpointIndex + 1,
-          },
-    };
-
-    if (activeRun.mode === "training") {
-      nextState.samples = [
-        ...wifiTrainingState.samples,
-        {
-          routeId: activeRun.routeId,
-          walkNumber: activeRun.walkNumber,
-          junctionId,
-          capturedAt,
-          scanResults,
-        },
-      ];
-      if (isLastCheckpoint) {
-        nextState.routes = wifiTrainingState.routes.map((entry) =>
-          entry.id === activeRun.routeId
-            ? { ...entry, completedWalks: entry.completedWalks + 1 }
-            : entry,
-        );
-      }
-    } else {
-      const prediction = matchWifiFingerprint(
-        scanResults,
-        buildWifiFingerprints(
-          wifiFingerprints.fingerprints,
-          wifiTrainingState.samples,
-          wifiTrainingState.feedbackSamples,
-        ),
-      );
-      const predictedJunctionId =
-        prediction.status === "matched" ? prediction.junctionId : null;
-      const testResult = {
-        expectedJunctionId: junctionId,
-        predictedJunctionId,
-        correct: predictedJunctionId === junctionId,
-        reason:
-          prediction.status === "matched"
-            ? null
-            : prediction.reason,
-        scanResultCount: scanResults.length,
-        testedAt: capturedAt,
-      };
-      nextState.testRuns = wifiTrainingState.testRuns.map((testRun) => {
-        if (testRun.id !== activeRun.testRunId) {
-          return testRun;
-        }
-        return {
-          ...testRun,
-          results: [...testRun.results, testResult],
-          ...(isLastCheckpoint ? { completedAt: capturedAt } : {}),
-        };
-      });
-      if (isLastCheckpoint) {
-        nextState.routes = wifiTrainingState.routes.map((entry) =>
-          entry.id === activeRun.routeId
-            ? { ...entry, testAttempts: entry.testAttempts + 1 }
-            : entry,
-        );
-      }
-    }
-
-    if (persistWifiTrainingState(nextState)) {
-      wifiTrainingNotice = isLastCheckpoint
-        ? activeRun.mode === "training"
-          ? `Walk ${activeRun.walkNumber} complete. Training scans saved on this phone.`
-          : "Fresh test complete. Its scans were not added to training."
-        : `Saved ${displayNodeId(nodesById.get(junctionId))}. Continue to the next listed junction.`;
-    }
-  } catch (error) {
-    console.error("Could not capture a Wi-Fi training scan.", error);
-    wifiTrainingNotice = `Wi-Fi scan failed: ${error?.message || String(error)}`;
-  } finally {
-    wifiTrainingBusy = false;
-    if (modalRoot.querySelector(".wifi-training-content")) {
-      renderWifiTrainingModal();
-    } else if (wifiTrainingNotice) {
-      showToast(wifiTrainingNotice);
-    }
-  }
-}
-
-function exportWifiTrainingData() {
-  try {
-    const payload = {
-      format: "vaidyamritam-wifi-training",
-      exportedAt: new Date().toISOString(),
-      ...wifiTrainingState,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "vaidyamritam-wifi-training.json";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    wifiTrainingNotice = "Training data export started.";
-  } catch (error) {
-    console.error("Could not export Wi-Fi training data.", error);
-    wifiTrainingNotice = `Could not export training data: ${error?.message || String(error)}`;
-  }
-  renderWifiTrainingModal();
 }
 
 function downloadQrPack(button) {
@@ -1596,9 +1087,8 @@ async function closeModal() {
   );
   if (dismissingWifiSuggestion) {
     pendingWifiSuggestion = null;
-    wifiMatchStabilizer.reset();
     setWifiTrackingStatus(
-      "Wi-Fi suggestion dismissed; location and training unchanged.",
+      "Wi-Fi suggestion dismissed; location unchanged.",
     );
   }
   const cleanup = scannerCleanup;
@@ -1654,22 +1144,6 @@ document.addEventListener("click", (event) => {
     void openScanModal();
   } else if (action === "locate-wifi") {
     void locateWithWifi();
-  } else if (action === "wifi-training-open") {
-    openWifiTraining();
-  } else if (action === "wifi-training-add-route") {
-    addWifiTrainingRoute();
-  } else if (action === "wifi-training-start") {
-    startWifiTrainingRun(actionElement.dataset.routeId, "training");
-  } else if (action === "wifi-training-test") {
-    startWifiTrainingRun(actionElement.dataset.routeId, "test");
-  } else if (action === "wifi-training-remove-route") {
-    removeWifiTrainingRoute(actionElement.dataset.routeId);
-  } else if (action === "wifi-training-capture") {
-    void captureWifiTrainingCheckpoint();
-  } else if (action === "wifi-training-cancel") {
-    cancelWifiTrainingRun();
-  } else if (action === "wifi-training-export") {
-    exportWifiTrainingData();
   } else if (action === "confirm-wifi-suggestion") {
     confirmWifiSuggestion();
   } else if (action === "skip-wifi-suggestion") {
@@ -1791,12 +1265,10 @@ document.addEventListener("visibilitychange", () => {
       wifiTrackingTimeout = null;
     }
     wifiScanOnResumeRequested = false;
-    wifiMatchStabilizer.reset();
     setWifiTrackingStatus("Tracking paused while the app is in the background.");
     return;
   }
 
-  wifiMatchStabilizer.reset();
   if (pendingWifiSuggestion) {
     return;
   }
