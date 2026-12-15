@@ -1,7 +1,9 @@
 const STEP_LENGTH_METERS = 0.7;
-const STEP_TRIGGER_THRESHOLD = 1.15;
-const STEP_RELEASE_THRESHOLD = 0.55;
-const MIN_STEP_INTERVAL_MS = 300;
+const STEP_TRIGGER_THRESHOLD = 1.8;
+const STEP_RELEASE_THRESHOLD = 0.75;
+const MIN_STEP_INTERVAL_MS = 320;
+const REQUIRED_PEAK_SAMPLES = 2;
+const CALIBRATION_SAMPLES = 6;
 
 export function createRouteGeometry(
   route,
@@ -211,10 +213,12 @@ export function createStepDetector(onStep, onStatus = () => {}) {
       return null;
     }
 
-      let baseline = null;
+      let gravity = null;
       let filteredMagnitude = 0;
       let armed = true;
       let lastStepAt = 0;
+      let sampleCount = 0;
+      let peakSamples = 0;
       const handleMotion = (event) => {
         if (globalThis.document?.hidden) {
           return;
@@ -227,28 +231,43 @@ export function createStepDetector(onStep, onStatus = () => {}) {
           return;
         }
 
-        const magnitude = Math.hypot(
-          acceleration.x,
-          acceleration.y,
-          acceleration.z,
-        );
         const usesGravity = acceleration === event.accelerationIncludingGravity;
         if (usesGravity) {
-          baseline = baseline === null ? magnitude : baseline * 0.92 + magnitude * 0.08;
+          gravity =
+            gravity === null
+              ? { x: acceleration.x, y: acceleration.y, z: acceleration.z }
+              : {
+                  x: gravity.x * 0.92 + acceleration.x * 0.08,
+                  y: gravity.y * 0.92 + acceleration.y * 0.08,
+                  z: gravity.z * 0.92 + acceleration.z * 0.08,
+                };
         } else {
-          baseline = 0;
+          gravity = { x: 0, y: 0, z: 0 };
         }
-        const dynamicMagnitude = Math.abs(magnitude - baseline);
+        const dynamicMagnitude = Math.hypot(
+          acceleration.x - gravity.x,
+          acceleration.y - gravity.y,
+          acceleration.z - gravity.z,
+        );
         filteredMagnitude =
           filteredMagnitude * 0.65 + dynamicMagnitude * 0.35;
+        sampleCount += 1;
+        if (sampleCount <= CALIBRATION_SAMPLES) {
+          return;
+        }
 
         if (filteredMagnitude < STEP_RELEASE_THRESHOLD) {
           armed = true;
+          peakSamples = 0;
+        } else if (filteredMagnitude >= STEP_TRIGGER_THRESHOLD) {
+          peakSamples += 1;
+        } else {
+          peakSamples = 0;
         }
         const now = Date.now();
         if (
           armed &&
-          filteredMagnitude >= STEP_TRIGGER_THRESHOLD &&
+          peakSamples >= REQUIRED_PEAK_SAMPLES &&
           now - lastStepAt >= MIN_STEP_INTERVAL_MS
         ) {
           armed = false;

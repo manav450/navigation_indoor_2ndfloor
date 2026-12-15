@@ -3,7 +3,8 @@ const MAX_MISSING_ACCESS_POINT_PENALTY_DB = 10;
 const MAX_MATCH_SCORE_DB = 15;
 const MIN_MATCH_MARGIN_DB = 4;
 const REQUIRED_CONSECUTIVE_MATCHES = 2;
-const MIN_AUTO_CONFIRM_ACCESS_POINTS = 2;
+const MIN_AUTO_SNAP_ACCESS_POINTS = 1;
+const MIN_STABILIZED_ACCESS_POINTS = 2;
 const MIN_WIFI_SIGNAL_DBM = -85;
 const SCAN_AVERAGE_WINDOW = 3;
 const MAX_SCAN_HISTORY_AGE_MS = 30_000;
@@ -33,13 +34,13 @@ export function getWifiMatchCandidate(match) {
 export function isConfidentMatchForNextJunction(
   match,
   nextJunction,
-  radiusM = 5,
+  radiusM = 10,
 ) {
   return (
     match?.status === "matched" &&
     match.junctionId === nextJunction?.id &&
     Number.isInteger(match.matchedAccessPoints) &&
-    match.matchedAccessPoints >= MIN_AUTO_CONFIRM_ACCESS_POINTS &&
+    match.matchedAccessPoints >= MIN_AUTO_SNAP_ACCESS_POINTS &&
     Number.isFinite(nextJunction.distanceFromPositionM) &&
     nextJunction.distanceFromPositionM <= radiusM
   );
@@ -63,7 +64,7 @@ function getNearbyJunctionIds(options) {
     return new Set();
   }
 
-  const radiusM = Number.isFinite(options.radiusM) ? options.radiusM : 5;
+  const radiusM = Number.isFinite(options.radiusM) ? options.radiusM : 10;
   if (radiusM < 0) {
     return new Set();
   }
@@ -142,7 +143,7 @@ export class WifiMatchStabilizer {
       typeof match.junctionId !== "string" ||
       !match.junctionId ||
       !Number.isInteger(match.matchedAccessPoints) ||
-      match.matchedAccessPoints < MIN_AUTO_CONFIRM_ACCESS_POINTS
+      match.matchedAccessPoints < MIN_STABILIZED_ACCESS_POINTS
     ) {
       this.reset();
       return { status: "unmatched", consecutiveMatches: 0 };

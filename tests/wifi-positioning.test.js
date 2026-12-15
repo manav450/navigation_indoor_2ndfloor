@@ -124,7 +124,7 @@ test("active navigation snaps only to a confident match for the nearby next junc
       { ...match, matchedAccessPoints: 1 },
       expected,
     ),
-    false,
+    true,
   );
   assert.equal(
     isConfidentMatchForNextJunction(
@@ -136,7 +136,7 @@ test("active navigation snaps only to a confident match for the nearby next junc
   assert.equal(
     isConfidentMatchForNextJunction(match, {
       ...expected,
-      distanceFromPositionM: 5.1,
+      distanceFromPositionM: 10.1,
     }),
     false,
   );

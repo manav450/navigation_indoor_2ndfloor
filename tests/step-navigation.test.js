@@ -206,6 +206,14 @@ test("device motion requests permission and reports debounced steps", async () =
     const sendAcceleration = (x) =>
       motionHandler({ acceleration: { x, y: 0, z: 0 } });
 
+    for (let index = 0; index < 6; index += 1) {
+      sendAcceleration(0);
+    }
+    sendAcceleration(2);
+    sendAcceleration(2);
+    sendAcceleration(2);
+    sendAcceleration(2);
+    sendAcceleration(2);
     sendAcceleration(2);
     sendAcceleration(2);
     assert.deepEqual(steps, [0.7]);
@@ -213,6 +221,12 @@ test("device motion requests permission and reports debounced steps", async () =
     now += 350;
     sendAcceleration(0);
     sendAcceleration(0);
+    sendAcceleration(0);
+    sendAcceleration(2);
+    sendAcceleration(2);
+    sendAcceleration(2);
+    sendAcceleration(2);
+    sendAcceleration(2);
     sendAcceleration(2);
     sendAcceleration(2);
     assert.deepEqual(steps, [0.7, 0.7]);
@@ -221,6 +235,58 @@ test("device motion requests permission and reports debounced steps", async () =
     assert.equal(listeners.has("devicemotion"), false);
   } finally {
     Date.now = originalNow;
+    if (originalDeviceMotion) {
+      Object.defineProperty(globalThis, "DeviceMotionEvent", originalDeviceMotion);
+    } else {
+      delete globalThis.DeviceMotionEvent;
+    }
+    if (originalAddEventListener) {
+      Object.defineProperty(globalThis, "addEventListener", originalAddEventListener);
+    } else {
+      delete globalThis.addEventListener;
+    }
+    if (originalRemoveEventListener) {
+      Object.defineProperty(
+        globalThis,
+        "removeEventListener",
+        originalRemoveEventListener,
+      );
+    } else {
+      delete globalThis.removeEventListener;
+    }
+  }
+});
+
+test("stationary accelerometer noise does not create steps", async () => {
+  const originalDeviceMotion = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "DeviceMotionEvent",
+  );
+  const originalAddEventListener = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "addEventListener",
+  );
+  const originalRemoveEventListener = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "removeEventListener",
+  );
+  const listeners = new Map();
+  const steps = [];
+  globalThis.DeviceMotionEvent = class {};
+  globalThis.addEventListener = (name, handler) => listeners.set(name, handler);
+  globalThis.removeEventListener = (name) => listeners.delete(name);
+
+  try {
+    const cleanup = await createStepDetector((step) => steps.push(step));
+    const motionHandler = listeners.get("devicemotion");
+    for (let index = 0; index < 80; index += 1) {
+      const noise = index % 2 === 0 ? 0.2 : -0.2;
+      motionHandler({ acceleration: { x: noise, y: 0.1, z: -0.1 } });
+    }
+
+    assert.deepEqual(steps, []);
+    cleanup();
+  } finally {
     if (originalDeviceMotion) {
       Object.defineProperty(globalThis, "DeviceMotionEvent", originalDeviceMotion);
     } else {

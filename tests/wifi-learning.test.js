@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildWifiFingerprints,
   createWifiLearningState,
+  getWifiTrainingProgress,
   loadWifiLearning,
   mergeWifiLearning,
   normalizeWifiScan,
@@ -198,4 +199,27 @@ test("learned-only scans still extend the fingerprint matcher", () => {
       accessPoints: [{ bssid: "AA:BB:CC:DD:EE:22", samples: [-64] }],
     },
   ]);
+});
+
+test("training keeps only five newest samples per junction and reports progress", () => {
+  const learning = createWifiLearningState();
+  for (let index = 0; index < 6; index += 1) {
+    learning.samples.push({
+      junctionId: "J01",
+      capturedAt: `2026-12-15T10:0${index}:00.000Z`,
+      scanResults: [{ bssid: "AA:BB:CC:DD:EE:01", rssi: -60 - index }],
+    });
+  }
+
+  const normalized = loadWifiLearning({
+    getItem: () =>
+      JSON.stringify(learning),
+  });
+  const progress = getWifiTrainingProgress(normalized, ["J01", "J02"]);
+
+  assert.equal(normalized.samples.length, 5);
+  assert.equal(normalized.samples[0].capturedAt, "2026-12-15T10:01:00.000Z");
+  assert.equal(progress.counts.get("J01"), 5);
+  assert.equal(progress.completedJunctions, 1);
+  assert.equal(progress.isComplete, false);
 });

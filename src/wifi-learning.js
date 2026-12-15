@@ -1,4 +1,5 @@
 export const WIFI_LEARNING_STORAGE_KEY = "wayfinding-wifi-training-v1";
+export const WIFI_TRAINING_SAMPLES_PER_JUNCTION = 5;
 
 export function createWifiLearningState() {
   return { version: 1, samples: [] };
@@ -45,9 +46,49 @@ function normalizeWifiLearning(saved) {
     );
   }
 
+  const samplesByJunction = new Map();
+  for (const sample of [...samplesByKey.values()].sort((left, right) =>
+    left.capturedAt.localeCompare(right.capturedAt),
+  )) {
+    const junctionSamples = samplesByJunction.get(sample.junctionId) ?? [];
+    junctionSamples.push(sample);
+    samplesByJunction.set(sample.junctionId, junctionSamples);
+  }
+
   return {
     version: 1,
-    samples: [...samplesByKey.values()],
+    samples: [...samplesByJunction.values()]
+      .flatMap((samples) =>
+        samples.slice(-WIFI_TRAINING_SAMPLES_PER_JUNCTION),
+      ),
+  };
+}
+
+export function getWifiTrainingProgress(learning, junctionIds) {
+  const counts = new Map();
+  for (const sample of Array.isArray(learning?.samples)
+    ? learning.samples
+    : []) {
+    if (/^J\d{2}$/.test(sample?.junctionId ?? "")) {
+      counts.set(sample.junctionId, (counts.get(sample.junctionId) ?? 0) + 1);
+    }
+  }
+
+  const ids = [...new Set(
+    (Array.isArray(junctionIds) ? junctionIds : []).filter((id) =>
+      /^J\d{2}$/.test(id),
+    ),
+  )];
+  const completedJunctions = ids.filter(
+    (id) => (counts.get(id) ?? 0) >= WIFI_TRAINING_SAMPLES_PER_JUNCTION,
+  ).length;
+  return {
+    counts,
+    completedJunctions,
+    totalJunctions: ids.length,
+    totalSamples: [...counts.values()].reduce((sum, count) => sum + count, 0),
+    isComplete:
+      ids.length > 0 && completedJunctions === ids.length,
   };
 }
 
@@ -166,20 +207,6 @@ export function loadWifiLearning(storage = globalThis.localStorage) {
 export function saveWifiLearning(learning, storage = globalThis.localStorage) {
   storage.setItem(
     WIFI_LEARNING_STORAGE_KEY,
-    JSON.stringify({
-      version: 1,
-      samples: (Array.isArray(learning?.samples) ? learning.samples : [])
-        .filter(
-          (sample) =>
-            /^J\d{2}$/.test(sample?.junctionId ?? "") &&
-            typeof sample.capturedAt === "string" &&
-            normalizeWifiScan(sample.scanResults).length > 0,
-        )
-        .map((sample) => ({
-          junctionId: sample.junctionId,
-          capturedAt: sample.capturedAt,
-          scanResults: normalizeWifiScan(sample.scanResults),
-        })),
-    }),
+    JSON.stringify(normalizeWifiLearning(learning)),
   );
 }
