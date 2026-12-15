@@ -4,7 +4,6 @@ const MAX_MATCH_SCORE_DB = 15;
 const MIN_MATCH_MARGIN_DB = 4;
 const REQUIRED_CONSECUTIVE_MATCHES = 2;
 const MIN_AUTO_SNAP_ACCESS_POINTS = 1;
-const MIN_STABILIZED_ACCESS_POINTS = 2;
 const MIN_WIFI_SIGNAL_DBM = -85;
 const SCAN_AVERAGE_WINDOW = 3;
 const MAX_SCAN_HISTORY_AGE_MS = 30_000;
@@ -68,7 +67,7 @@ function getNearbyJunctionIds(options) {
   if (radiusM < 0) {
     return new Set();
   }
-  return new Set(
+  const nearbyJunctionIds = new Set(
     junctions
       .filter(
         (junction) =>
@@ -85,6 +84,7 @@ function getNearbyJunctionIds(options) {
       )
       .map((junction) => junction.id),
   );
+  return nearbyJunctionIds.size ? nearbyJunctionIds : null;
 }
 
 function getAveragedCurrentScan(scanResults) {
@@ -143,7 +143,7 @@ export class WifiMatchStabilizer {
       typeof match.junctionId !== "string" ||
       !match.junctionId ||
       !Number.isInteger(match.matchedAccessPoints) ||
-      match.matchedAccessPoints < MIN_STABILIZED_ACCESS_POINTS
+      match.matchedAccessPoints < MIN_AUTO_SNAP_ACCESS_POINTS
     ) {
       this.reset();
       return { status: "unmatched", consecutiveMatches: 0 };

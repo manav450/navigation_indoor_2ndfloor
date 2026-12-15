@@ -69,7 +69,7 @@ test("Wi-Fi suggestions include confident, weak, and ambiguous candidates", () =
   );
 });
 
-test("Wi-Fi matching only considers junctions within the active-position radius", () => {
+test("Wi-Fi matching uses the active-position radius and falls back to all junctions", () => {
   const fingerprintsForNearbyTest = [
     {
       junctionId: "J01",
@@ -108,6 +108,14 @@ test("Wi-Fi matching only considers junctions within the active-position radius"
     ).junctionId,
     "J02",
   );
+  assert.equal(
+    matchWifiFingerprint(
+      [{ bssid: "AA:BB:CC:DD:EE:02", rssi: -60 }],
+      fingerprintsForNearbyTest,
+      { ...mapPosition, currentPosition: { x: 200, y: 0 } },
+    ).junctionId,
+    "J02",
+  );
 });
 
 test("active navigation snaps only to a confident match for the nearby next junction", () => {
@@ -142,22 +150,22 @@ test("active navigation snaps only to a confident match for the nearby next junc
   );
 });
 
-test("strong Wi-Fi matches auto-confirm only after two consecutive scans", () => {
+test("Wi-Fi matches with one router auto-confirm only after two consecutive scans", () => {
   const stabilizer = new WifiMatchStabilizer();
   const first = stabilizer.observe({
     status: "matched",
     junctionId: "J01",
-    matchedAccessPoints: 2,
+    matchedAccessPoints: 1,
   });
   const second = stabilizer.observe({
     status: "matched",
     junctionId: "J01",
-    matchedAccessPoints: 2,
+    matchedAccessPoints: 1,
   });
   const third = stabilizer.observe({
     status: "matched",
     junctionId: "J01",
-    matchedAccessPoints: 2,
+    matchedAccessPoints: 1,
   });
 
   assert.equal(first.status, "pending");
@@ -193,7 +201,7 @@ test("a weak result or changed junction restarts the consecutive strong-match co
   );
 });
 
-test("one-router matches still require user confirmation", () => {
+test("one-router matches can be stabilized for live confirmation", () => {
   const stabilizer = new WifiMatchStabilizer();
 
   assert.deepEqual(
@@ -202,7 +210,12 @@ test("one-router matches still require user confirmation", () => {
       junctionId: "J01",
       matchedAccessPoints: 1,
     }),
-    { status: "unmatched", consecutiveMatches: 0 },
+    {
+      status: "pending",
+      junctionId: "J01",
+      consecutiveMatches: 1,
+      newlyConfirmed: false,
+    },
   );
 });
 
