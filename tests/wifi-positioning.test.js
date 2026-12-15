@@ -5,6 +5,7 @@ import { CheckpointPositioningProvider } from "../src/positioning.js";
 import {
   getWifiMatchCandidate,
   getWifiScanResults,
+  isConfidentMatchForNextJunction,
   matchWifiFingerprint,
   WifiMatchStabilizer,
 } from "../src/wifi-positioning.js";
@@ -65,6 +66,79 @@ test("Wi-Fi suggestions include confident, weak, and ambiguous candidates", () =
       reason: "insufficient-overlap",
     }),
     null,
+  );
+});
+
+test("Wi-Fi matching only considers junctions within the active-position radius", () => {
+  const fingerprintsForNearbyTest = [
+    {
+      junctionId: "J01",
+      accessPoints: [{ bssid: "AA:BB:CC:DD:EE:01", samples: [-60] }],
+    },
+    {
+      junctionId: "J02",
+      accessPoints: [{ bssid: "AA:BB:CC:DD:EE:02", samples: [-60] }],
+    },
+  ];
+  const junctions = [
+    { id: "J01", type: "junction", mapCoordinates: { x: 0, y: 0 } },
+    { id: "J02", type: "junction", mapCoordinates: { x: 100, y: 0 } },
+  ];
+  const mapPosition = {
+    currentPosition: { x: 0, y: 0 },
+    junctions,
+    metersPerMapUnitX: 0.1,
+    metersPerMapUnitY: 0.1,
+    radiusM: 5,
+  };
+
+  assert.equal(
+    matchWifiFingerprint(
+      [{ bssid: "AA:BB:CC:DD:EE:02", rssi: -60 }],
+      fingerprintsForNearbyTest,
+      mapPosition,
+    ).reason,
+    "insufficient-overlap",
+  );
+  assert.equal(
+    matchWifiFingerprint(
+      [{ bssid: "AA:BB:CC:DD:EE:02", rssi: -60 }],
+      fingerprintsForNearbyTest,
+      { ...mapPosition, currentPosition: { x: 100, y: 0 } },
+    ).junctionId,
+    "J02",
+  );
+});
+
+test("active navigation snaps only to a confident match for the nearby next junction", () => {
+  const expected = { id: "J02", distanceFromPositionM: 4.5 };
+  const match = {
+    status: "matched",
+    junctionId: "J02",
+    matchedAccessPoints: 2,
+  };
+
+  assert.equal(isConfidentMatchForNextJunction(match, expected), true);
+  assert.equal(
+    isConfidentMatchForNextJunction(
+      { ...match, matchedAccessPoints: 1 },
+      expected,
+    ),
+    false,
+  );
+  assert.equal(
+    isConfidentMatchForNextJunction(
+      { ...match, junctionId: "J03" },
+      expected,
+    ),
+    false,
+  );
+  assert.equal(
+    isConfidentMatchForNextJunction(match, {
+      ...expected,
+      distanceFromPositionM: 5.1,
+    }),
+    false,
   );
 });
 

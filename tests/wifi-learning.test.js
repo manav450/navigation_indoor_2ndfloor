@@ -4,8 +4,11 @@ import {
   buildWifiFingerprints,
   createWifiLearningState,
   loadWifiLearning,
+  mergeWifiLearning,
   normalizeWifiScan,
+  parseWifiLearningData,
   saveWifiLearning,
+  serializeWifiLearning,
   WIFI_LEARNING_STORAGE_KEY,
 } from "../src/wifi-learning.js";
 
@@ -150,4 +153,49 @@ test("clearing learned scans preserves an empty local learning state", () => {
   saveWifiLearning(createWifiLearningState(), storage);
 
   assert.deepEqual(loadWifiLearning(storage), createWifiLearningState());
+});
+
+test("learned scans export and import without duplicates", () => {
+  const learning = createWifiLearningState();
+  learning.samples.push({
+    junctionId: "J01",
+    capturedAt: "2026-12-15T10:00:00.000Z",
+    scanResults: [{ bssid: "AA:BB:CC:DD:EE:01", rssi: -61 }],
+  });
+  const exported = serializeWifiLearning(learning);
+  const imported = parseWifiLearningData(exported);
+  const merged = mergeWifiLearning(learning, imported);
+
+  assert.deepEqual(merged, learning);
+  assert.deepEqual(
+    parseWifiLearningData(
+      JSON.stringify({
+        version: 1,
+        feedbackSamples: [
+          {
+            junctionId: "J02",
+            capturedAt: "2026-12-15T10:01:00.000Z",
+            scanResults: [{ bssid: "AA:BB:CC:DD:EE:02", rssi: -67 }],
+          },
+        ],
+      }),
+    ).samples[0].junctionId,
+    "J02",
+  );
+});
+
+test("learned-only scans still extend the fingerprint matcher", () => {
+  const combined = buildWifiFingerprints([], [
+    {
+      junctionId: "J22",
+      scanResults: [{ bssid: "AA:BB:CC:DD:EE:22", rssi: -64 }],
+    },
+  ]);
+
+  assert.deepEqual(combined, [
+    {
+      junctionId: "J22",
+      accessPoints: [{ bssid: "AA:BB:CC:DD:EE:22", samples: [-64] }],
+    },
+  ]);
 });

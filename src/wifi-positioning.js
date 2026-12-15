@@ -4,6 +4,10 @@ const MAX_MATCH_SCORE_DB = 15;
 const MIN_MATCH_MARGIN_DB = 4;
 const REQUIRED_CONSECUTIVE_MATCHES = 2;
 const MIN_AUTO_CONFIRM_ACCESS_POINTS = 2;
+const MIN_WIFI_SIGNAL_DBM = -85;
+const SCAN_AVERAGE_WINDOW = 3;
+const MAX_SCAN_HISTORY_AGE_MS = 30_000;
+const recentScans = [];
 
 function average(values) {
   const validValues = values.filter(Number.isFinite);
@@ -24,6 +28,106 @@ export function getWifiMatchCandidate(match) {
     return match;
   }
   return match?.best ?? null;
+}
+
+export function isConfidentMatchForNextJunction(
+  match,
+  nextJunction,
+  radiusM = 5,
+) {
+  return (
+    match?.status === "matched" &&
+    match.junctionId === nextJunction?.id &&
+    Number.isInteger(match.matchedAccessPoints) &&
+    match.matchedAccessPoints >= MIN_AUTO_CONFIRM_ACCESS_POINTS &&
+    Number.isFinite(nextJunction.distanceFromPositionM) &&
+    nextJunction.distanceFromPositionM <= radiusM
+  );
+}
+
+function getNearbyJunctionIds(options) {
+  if (!options) {
+    return null;
+  }
+  const { currentPosition, junctions, metersPerMapUnitX, metersPerMapUnitY } =
+    options;
+  if (
+    !Number.isFinite(currentPosition?.x) ||
+    !Number.isFinite(currentPosition?.y) ||
+    !Array.isArray(junctions) ||
+    !Number.isFinite(metersPerMapUnitX) ||
+    metersPerMapUnitX <= 0 ||
+    !Number.isFinite(metersPerMapUnitY) ||
+    metersPerMapUnitY <= 0
+  ) {
+    return new Set();
+  }
+
+  const radiusM = Number.isFinite(options.radiusM) ? options.radiusM : 5;
+  if (radiusM < 0) {
+    return new Set();
+  }
+  return new Set(
+    junctions
+      .filter(
+        (junction) =>
+          junction?.type === "junction" &&
+          typeof junction.id === "string" &&
+          Number.isFinite(junction.mapCoordinates?.x) &&
+          Number.isFinite(junction.mapCoordinates?.y) &&
+          Math.hypot(
+            (junction.mapCoordinates.x - currentPosition.x) *
+              metersPerMapUnitX,
+            (junction.mapCoordinates.y - currentPosition.y) *
+              metersPerMapUnitY,
+          ) <= radiusM,
+      )
+      .map((junction) => junction.id),
+  );
+}
+
+function getAveragedCurrentScan(scanResults) {
+  const now = Date.now();
+  while (
+    recentScans.length &&
+    now - recentScans[0].capturedAt > MAX_SCAN_HISTORY_AGE_MS
+  ) {
+    recentScans.shift();
+  }
+
+  const currentScan = new Map();
+  for (const result of Array.isArray(scanResults) ? scanResults : []) {
+    const bssid =
+      typeof result?.bssid === "string" ? result.bssid.trim().toUpperCase() : "";
+    const rssi = result?.rssi;
+    if (!bssid || !Number.isFinite(rssi) || rssi < -127 || rssi > 0) {
+      continue;
+    }
+
+    currentScan.set(bssid, Math.max(currentScan.get(bssid) ?? -Infinity, rssi));
+  }
+
+  const usableCurrentScan = new Map(
+    [...currentScan].filter(([, rssi]) => rssi >= MIN_WIFI_SIGNAL_DBM),
+  );
+  if (!usableCurrentScan.size) {
+    recentScans.length = 0;
+    return [];
+  }
+
+  recentScans.push({ capturedAt: now, readings: usableCurrentScan });
+  if (recentScans.length > SCAN_AVERAGE_WINDOW) {
+    recentScans.shift();
+  }
+
+  return [...usableCurrentScan.keys()].map((bssid) => ({
+    bssid,
+    rssi: average(
+      recentScans
+        .map((scan) => scan.readings.get(bssid))
+        .filter(Number.isFinite),
+    ),
+  }));
 }
 
 export class WifiMatchStabilizer {
@@ -68,20 +172,25 @@ export class WifiMatchStabilizer {
   }
 }
 
-export function matchWifiFingerprint(scanResults, fingerprints) {
+export function matchWifiFingerprint(scanResults, fingerprints, options) {
   const scanByBssid = new Map();
-  for (const result of Array.isArray(scanResults) ? scanResults : []) {
-    const bssid = typeof result?.bssid === "string" ? result.bssid.trim().toUpperCase() : "";
-    const rssi = result?.rssi;
-    if (!bssid || !Number.isFinite(rssi) || rssi < -127 || rssi > 0) {
-      continue;
-    }
+  for (const result of getAveragedCurrentScan(scanResults)) {
+    scanByBssid.set(result.bssid, result.rssi);
+  }
 
-    scanByBssid.set(bssid, Math.max(scanByBssid.get(bssid) ?? -Infinity, rssi));
+  const nearbyJunctionIds = getNearbyJunctionIds(options);
+  if (nearbyJunctionIds?.size === 0) {
+    return { status: "unmatched", reason: "outside-proximity" };
   }
 
   const rankedMatches = [];
   for (const fingerprint of Array.isArray(fingerprints) ? fingerprints : []) {
+    if (
+      nearbyJunctionIds &&
+      !nearbyJunctionIds.has(fingerprint?.junctionId)
+    ) {
+      continue;
+    }
     const accessPoints = (Array.isArray(fingerprint.accessPoints) ? fingerprint.accessPoints : [])
       .map((accessPoint) => ({
         bssid:

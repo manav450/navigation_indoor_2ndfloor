@@ -11,6 +11,7 @@ import { renderMap, setupMapControls } from "./map.js";
 import {
   getWifiMatchCandidate,
   getWifiScanResults,
+  isConfidentMatchForNextJunction,
   matchWifiFingerprint,
   WifiMatchStabilizer,
 } from "./wifi-positioning.js";
@@ -19,9 +20,18 @@ import {
   buildWifiFingerprints,
   createWifiLearningState,
   loadWifiLearning,
+  mergeWifiLearning,
   normalizeWifiScan,
+  parseWifiLearningData,
   saveWifiLearning,
+  serializeWifiLearning,
 } from "./wifi-learning.js";
+import {
+  createRouteGeometry,
+  createStepDetector,
+  findNextRouteJunction,
+  sliceRouteAtDistance,
+} from "./step-navigation.js";
 import brandLogoUrl from "./assets/vaidyamritam-navigo-logo.png";
 import { registerPlugin } from "@capacitor/core";
 import "./styles.css";
@@ -33,12 +43,18 @@ const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
 const state = loadSavedState(graph);
 const positioning = new CheckpointPositioningProvider();
 let wifiLearning = loadWifiLearning();
+let stepNavigationStarted = false;
+let activeStepNavigation = null;
+let stepMotionCleanup = null;
+let stepMotionStartToken = 0;
+let stepNavigationStatus = "Step tracking starts when you begin this route.";
 
 const WifiScanner = registerPlugin("WifiScanner");
 const WIFI_SCAN_INTERVAL_MS = 10_000;
 let wifiScanDebugOutput = "";
 let wifiScanBusy = false;
 let wifiTrackingEnabled = false;
+let wifiTrackingStartedForNavigation = false;
 let wifiTrackingTimeout = null;
 let wifiScanOnResumeRequested = false;
 let wifiTrackingStatus = "Wi-Fi tracking is off.";
@@ -82,6 +98,125 @@ function setWifiScanDebugOutput(message) {
     output.hidden = !message;
     output.textContent = message;
   }
+}
+
+function setStepNavigationStatus(message) {
+  stepNavigationStatus = message;
+  const status = document.querySelector("#step-navigation-status");
+  if (status) {
+    status.textContent = message;
+  }
+}
+
+function stopStepMotion() {
+  stepMotionStartToken += 1;
+  if (stepMotionCleanup) {
+    stepMotionCleanup();
+    stepMotionCleanup = null;
+  }
+}
+
+async function startStepMotion() {
+  stopStepMotion();
+  const token = stepMotionStartToken;
+  setStepNavigationStatus("Requesting motion sensor access...");
+  try {
+    const cleanup = await createStepDetector(
+      (stepLengthM) => advanceStepNavigation(stepLengthM),
+      setStepNavigationStatus,
+    );
+    if (token !== stepMotionStartToken || !stepNavigationStarted) {
+      cleanup?.();
+      return;
+    }
+    stepMotionCleanup = cleanup;
+  } catch (error) {
+    console.error("Could not start step-based navigation.", error);
+    setStepNavigationStatus(
+      `Step tracking unavailable: ${error?.message || String(error)}`,
+    );
+  }
+}
+
+function advanceStepNavigation(stepLengthM) {
+  if (
+    !stepNavigationStarted ||
+    currentPage !== "map" ||
+    !activeStepNavigation ||
+    activeStepNavigation.progressMeters >=
+      activeStepNavigation.geometry.totalDistanceM
+  ) {
+    return;
+  }
+
+  activeStepNavigation.progressMeters = Math.min(
+    activeStepNavigation.geometry.totalDistanceM,
+    activeStepNavigation.progressMeters + stepLengthM,
+  );
+  const svg = document.querySelector("#floor-map");
+  if (svg) {
+    renderMap(
+      svg,
+      graph,
+      activeStepNavigation.route,
+      activeStepNavigation.startNodeId,
+      activeStepNavigation.destinationId,
+      activeStepNavigation.progressMeters,
+    );
+  }
+
+  const remainingDistanceM = Math.max(
+    0,
+    activeStepNavigation.route.distanceM -
+      activeStepNavigation.progressMeters,
+  );
+  const summary = `${formatDistance(remainingDistanceM)} · ${estimateWalkMinutes(remainingDistanceM)} min remaining`;
+  document
+    .querySelectorAll("[data-route-summary]")
+    .forEach((element) => {
+      element.textContent = summary;
+    });
+
+  if (
+    activeStepNavigation.progressMeters >=
+    activeStepNavigation.geometry.totalDistanceM
+  ) {
+    setStepNavigationStatus("Estimated arrival at the destination.");
+    stopStepMotion();
+  }
+}
+
+function syncActiveStepNavigation(route, showMapPage) {
+  if (!stepNavigationStarted || !showMapPage || !route) {
+    if (!showMapPage || !route) {
+      activeStepNavigation = null;
+      stopStepMotion();
+    }
+    return;
+  }
+
+  const routeKey = `${state.currentLocationId}:${state.destinationId}`;
+  if (activeStepNavigation?.routeKey === routeKey) {
+    activeStepNavigation.route = route;
+    return;
+  }
+
+  activeStepNavigation = {
+    routeKey,
+    route,
+    startNodeId: state.currentLocationId,
+    destinationId: state.destinationId,
+    progressMeters: 0,
+    geometry: createRouteGeometry(
+      route,
+      nodesById,
+      graph.mapCoordinateSystem,
+      graph.walkablePathMask.metersPerPixel,
+      graph.walkablePathMask.width,
+      graph.walkablePathMask.height,
+    ),
+  };
+  setStepNavigationStatus("Follow the route; movement is estimated from your steps.");
 }
 
 function scheduleNextWifiScan() {
@@ -181,12 +316,35 @@ async function scanWifiForLocation(isContinuous = false) {
       return;
     }
 
+    const activeNavigation =
+      currentPage === "map" && stepNavigationStarted
+        ? activeStepNavigation
+        : null;
+    const activePosition = activeNavigation
+      ? sliceRouteAtDistance(
+          activeNavigation.geometry,
+          activeNavigation.progressMeters,
+        ).position
+      : null;
+    const matchOptions =
+      activeNavigation && activePosition
+        ? {
+            currentPosition: activePosition,
+            junctions: graph.nodes,
+            metersPerMapUnitX:
+              activeNavigation.geometry.metersPerMapUnitX,
+            metersPerMapUnitY:
+              activeNavigation.geometry.metersPerMapUnitY,
+            radiusM: 5,
+          }
+        : undefined;
     const match = matchWifiFingerprint(
       scanResults,
       buildWifiFingerprints(
         wifiFingerprints.fingerprints,
         wifiLearning.samples,
       ),
+      matchOptions,
     );
     const learnedScan = normalizeWifiScan(scanResults);
     if (!learnedScan.length) {
@@ -199,6 +357,48 @@ async function scanWifiForLocation(isContinuous = false) {
       );
       if (!isContinuous) {
         showToast(message);
+      }
+      return;
+    }
+
+    if (stepNavigationStarted && currentPage === "map") {
+      const expectedJunction =
+        activeNavigation && activePosition
+          ? findNextRouteJunction(
+              activeNavigation.geometry,
+              graph.nodes,
+              activeNavigation.progressMeters,
+              5,
+            )
+          : null;
+      if (
+        isConfidentMatchForNextJunction(match, expectedJunction, 5)
+      ) {
+        wifiMatchStabilizer.reset();
+        if (confirmLocation(expectedJunction.id, "wifi")) {
+          setWifiTrackingStatus(
+            `Wi-Fi matched the next junction. Snapped to ${displayNodeId(expectedJunction)} and reset step drift.`,
+          );
+          setStepNavigationStatus(
+            `Position recalibrated at ${displayNodeId(expectedJunction)} · ${expectedJunction.name}.`,
+          );
+          setWifiScanDebugOutput(
+            `Detected ${scanResults.length} access points. Snapped to the next route junction ${displayNodeId(expectedJunction)} within 5 m.\n\n${JSON.stringify(res, null, 2)}`,
+          );
+          showToast(
+            `Position snapped to ${displayNodeId(expectedJunction)} · ${expectedJunction.name}.`,
+          );
+        }
+      } else {
+        wifiMatchStabilizer.reset();
+        setWifiTrackingStatus(
+          expectedJunction
+            ? `Step position active. Waiting for a confident Wi-Fi match to next junction ${displayNodeId(expectedJunction)}.`
+            : "Step position active. No upcoming junction is close enough to snap yet.",
+        );
+        setWifiScanDebugOutput(
+          `Detected ${scanResults.length} access points. Active navigation does not prompt for uncertain Wi-Fi matches.\n\n${JSON.stringify(res, null, 2)}`,
+        );
       }
       return;
     }
@@ -567,6 +767,15 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
           <button class="button button-quiet" type="button" data-action="clear-wifi-learning" ${wifiLearning.samples.length && !wifiScanBusy ? "" : "disabled"}>
             Clear learned Wi-Fi scans (${wifiLearning.samples.length})
           </button>
+          <div class="wifi-learning-actions">
+            <button class="button button-quiet" type="button" data-action="export-wifi-learning" ${wifiLearning.samples.length ? "" : "disabled"}>
+              Export learned data
+            </button>
+            <label class="button button-quiet" for="wifi-learning-import">
+              Import learned data
+            </label>
+            <input id="wifi-learning-import" class="wifi-learning-import" type="file" accept=".json,application/json" />
+          </div>
           <p class="wifi-tracking-status" data-wifi-tracking-status role="status" aria-live="polite">${escapeHtml(wifiTrackingStatus)}</p>
           <pre id="wifi-scan-debug" style="max-height: 180px; overflow: auto; font-size: 11px; background: #f4f5f7; padding: 8px; border-radius: 6px; margin-top: 8px;" ${wifiScanDebugOutput ? "" : "hidden"}>${escapeHtml(wifiScanDebugOutput)}</pre>
           ${current.verificationNote ? `<p class="location-note entrance-caveat">${escapeHtml(current.verificationNote)}</p>` : ""}
@@ -637,7 +846,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
           <span class="trip-point"><strong>FROM:</strong> ${escapeHtml(current.name)}</span>
           <span class="trip-arrow">→</span>
           <span class="trip-point"><strong>TO:</strong> ${destinationLabel}</span>
-          <span class="route-badge">${routeSummary}</span>
+          <span class="route-badge" data-route-summary>${routeSummary}</span>
         </div>
         <div class="nav-subbar-actions">
           <button class="button button-quiet" type="button" data-action="toggle-wifi-tracking" aria-pressed="${wifiTrackingEnabled}">
@@ -646,6 +855,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
           <button class="button button-dark" type="button" data-action="scan">${icon("scan")} Scan next QR</button>
           <button class="qr-admin-button" type="button" data-action="qr-admin">${icon("download")} QR studio</button>
           <span class="wifi-tracking-status" data-wifi-tracking-status role="status" aria-live="polite">${escapeHtml(wifiTrackingStatus)}</span>
+          <span class="step-navigation-status" id="step-navigation-status" role="status" aria-live="polite">${escapeHtml(stepNavigationStatus)}</span>
         </div>
       </div>
 
@@ -678,7 +888,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
             <div class="route-card-top">
               <div class="route-heading">
                 <span class="section-number">${icon("route")}</span>
-                <div><h2>Turn-by-turn route</h2><p>${routeSummary}</p></div>
+                <div><h2>Turn-by-turn route</h2><p data-route-summary>${routeSummary}</p></div>
               </div>
               <span class="location-status ${status.className}"><span></span>${status.label}</span>
             </div>
@@ -691,7 +901,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
             <p class="distance-caveat">${escapeHtml(graph.distanceNote)}${route?.edges.some((edge) => edge.kind === "entrance-access") ? " The entrance-at-J01 placement is user-specified and must be checked on site." : ""}</p>
           </section>
 
-          <div class="positioning-note">${icon("pin")}<span><strong>Walking?</strong> Start Wi-Fi tracking for automatic repeated strong junction matches; confirm weak or ambiguous suggestions. Scan a junction QR for an exact checkpoint.</span></div>
+          <div class="positioning-note">${icon("pin")}<span><strong>Step estimate active.</strong> The marker advances about 0.7 m per detected step and can drift. Use a QR scan or Wi-Fi checkpoint to recalibrate when available.</span></div>
         </section>
       </div>
     </main>
@@ -723,6 +933,8 @@ function renderApp() {
           minute: "2-digit",
         })
       : null;
+
+  syncActiveStepNavigation(route, showMapPage);
 
   app.innerHTML = `
     ${renderSplashMarkup()}
@@ -758,7 +970,14 @@ function renderApp() {
 
   if (showMapPage) {
     const svg = document.querySelector("#floor-map");
-    renderMap(svg, graph, route, state.currentLocationId, state.destinationId);
+    renderMap(
+      svg,
+      graph,
+      route,
+      state.currentLocationId,
+      state.destinationId,
+      activeStepNavigation?.progressMeters ?? 0,
+    );
     setupMapControls(
       document.querySelector("#map-frame"),
       svg,
@@ -1100,6 +1319,61 @@ function clearWifiLearning() {
   );
   showToast("Learned Wi-Fi scans cleared. Built-in fingerprints are unchanged.");
   void closeModal();
+  renderApp();
+}
+
+function exportWifiLearning() {
+  if (!wifiLearning.samples.length) {
+    showToast("There are no learned Wi-Fi scans to export.");
+    return;
+  }
+
+  try {
+    const blob = new Blob([serializeWifiLearning(wifiLearning)], {
+      type: "application/json",
+    });
+    const downloadUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const date = new Date().toISOString().slice(0, 10);
+    link.href = downloadUrl;
+    link.download = `wayfinder-wifi-learning-${date}.json`;
+    link.click();
+    URL.revokeObjectURL(downloadUrl);
+    showToast(
+      `Exported ${wifiLearning.samples.length} learned Wi-Fi scans.`,
+    );
+  } catch (error) {
+    console.error("Could not export learned Wi-Fi scans.", error);
+    showToast("Could not export learned Wi-Fi scans.");
+  }
+}
+
+async function importWifiLearning(file) {
+  if (!file) {
+    return;
+  }
+  try {
+    const incoming = parseWifiLearningData(await file.text());
+    if (!incoming.samples.length) {
+      throw new Error("The selected file contains no usable Wi-Fi scans.");
+    }
+    const nextState = mergeWifiLearning(wifiLearning, incoming);
+    const addedCount =
+      nextState.samples.length - wifiLearning.samples.length;
+    if (!persistWifiLearning(nextState)) {
+      throw new Error("Could not save the imported scans on this device.");
+    }
+    setWifiTrackingStatus(
+      `Imported ${addedCount} new learned Wi-Fi scan${addedCount === 1 ? "" : "s"}; duplicates were skipped.`,
+    );
+    showToast(
+      `Imported ${addedCount} new learned Wi-Fi scan${addedCount === 1 ? "" : "s"}.`,
+    );
+    renderApp();
+  } catch (error) {
+    console.error("Could not import learned Wi-Fi scans.", error);
+    showToast(`Could not import Wi-Fi scans: ${error.message}`);
+  }
 }
 
 function persistWifiLearning(nextState) {
@@ -1250,6 +1524,8 @@ document.addEventListener("click", (event) => {
     openWifiLearningResetConfirmation();
   } else if (action === "confirm-clear-wifi-learning") {
     clearWifiLearning();
+  } else if (action === "export-wifi-learning") {
+    exportWifiLearning();
   } else if (action === "toggle-wifi-tracking") {
     toggleWifiTracking();
   } else if (action === "manual-location") {
@@ -1262,15 +1538,37 @@ document.addEventListener("click", (event) => {
     selectDestination(nodeId);
   } else if (action === "go-map") {
     if (state.destinationId && state.currentLocationId !== state.destinationId) {
+      stepNavigationStarted = true;
       currentPage = "map";
       renderApp();
+      void startStepMotion();
+      if (!wifiTrackingEnabled) {
+        wifiTrackingStartedForNavigation = true;
+        startWifiTracking();
+      }
     } else if (state.destinationId) {
       showToast("Your starting point and destination must be different.");
     }
   } else if (action === "go-setup") {
+    stepNavigationStarted = false;
+    activeStepNavigation = null;
+    stopStepMotion();
+    if (wifiTrackingStartedForNavigation && wifiTrackingEnabled) {
+      stopWifiTracking();
+    }
+    wifiTrackingStartedForNavigation = false;
+    stepNavigationStatus = "Step tracking starts when you begin this route.";
     currentPage = "setup";
     renderApp();
   } else if (action === "clear-destination") {
+    stepNavigationStarted = false;
+    activeStepNavigation = null;
+    stopStepMotion();
+    if (wifiTrackingStartedForNavigation && wifiTrackingEnabled) {
+      stopWifiTracking();
+    }
+    wifiTrackingStartedForNavigation = false;
+    stepNavigationStatus = "Step tracking starts when you begin this route.";
     state.destinationId = null;
     currentPage = "setup";
     persist();
@@ -1299,6 +1597,12 @@ document.addEventListener("input", (event) => {
 });
 
 document.addEventListener("change", async (event) => {
+  if (event.target.id === "wifi-learning-import") {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    await importWifiLearning(file);
+    return;
+  }
   if (event.target.id !== "qr-image-input" || !event.target.files?.[0]) {
     return;
   }
