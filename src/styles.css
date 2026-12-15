@@ -378,6 +378,27 @@ select:focus-visible {
   line-height: 1.4;
 }
 
+.wifi-learning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.wifi-learning-actions .button {
+  margin: 0;
+}
+
+.wifi-learning-import {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .wifi-suggestion-confirmation .wifi-suggestion-score {
   margin: 10px 0 0;
   color: var(--muted);
@@ -1999,6 +2020,12 @@ select:focus-visible {
 .nav-subbar-actions .wifi-tracking-status {
   flex-basis: 100%;
   margin-top: 0;
+}
+
+.step-navigation-status {
+  flex-basis: 100%;
+  color: #64748b;
+  font-size: 11px;
 }
 
 .nav-workspace {

@@ -1,6 +1,15 @@
+import { createRouteGeometry, sliceRouteAtDistance } from "./step-navigation.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-export function renderMap(svg, graph, route, currentLocationId, destinationId) {
+export function renderMap(
+  svg,
+  graph,
+  route,
+  currentLocationId,
+  destinationId,
+  progressMeters = 0,
+) {
   const viewBox = {
     x: 0,
     y: 0,
@@ -8,20 +17,24 @@ export function renderMap(svg, graph, route, currentLocationId, destinationId) {
     height: graph.mapCoordinateSystem.height,
   };
   const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
-  const routeEdges = route?.edges ?? [];
-  const routeMarkup = routeEdges
-    .map((edge, index) => {
-      const from = nodesById.get(route.nodeIds[index]).mapCoordinates;
-      const to = nodesById.get(route.nodeIds[index + 1]).mapCoordinates;
-      const points = edge.path ?? [from, to];
-      const path = points
-        .map(({ x, y }, pointIndex) =>
-          `${pointIndex === 0 ? "M" : "L"} ${x} ${y}`,
-        )
-        .join(" ");
-      return `<path class="route-underlay" d="${path}"/><path class="route-line" d="${path}"/>`;
-    })
-    .join("");
+  const routeGeometry = createRouteGeometry(
+    route,
+    nodesById,
+    graph.mapCoordinateSystem,
+    graph.walkablePathMask?.metersPerPixel ?? 1,
+    graph.walkablePathMask?.width,
+    graph.walkablePathMask?.height,
+  );
+  const routeSlice = sliceRouteAtDistance(routeGeometry, progressMeters);
+  const routePath = routeSlice.points
+    .map(({ x, y }, pointIndex) =>
+      `${pointIndex === 0 ? "M" : "L"} ${x} ${y}`,
+    )
+    .join(" ");
+  const routeMarkup = routePath
+    ? `<path class="route-underlay" d="${routePath}"/><path class="route-line" d="${routePath}"/>`
+    : "";
+  const hasMoved = progressMeters > 0;
 
   const routeNodeIds = (route?.nodeIds ?? []).filter((nodeId, index, nodeIds) => {
     if (index === 0) {
@@ -36,6 +49,9 @@ export function renderMap(svg, graph, route, currentLocationId, destinationId) {
       const node = nodesById.get(nodeId);
       const { x, y } = node.mapCoordinates;
       const isStart = nodeId === currentLocationId;
+      if (isStart && hasMoved) {
+        return "";
+      }
       const destination = nodesById.get(destinationId);
       const isDestination =
         nodeId === destinationId ||
@@ -59,6 +75,10 @@ export function renderMap(svg, graph, route, currentLocationId, destinationId) {
       </g>`;
     })
     .join("");
+  const movingMarkerMarkup =
+    hasMoved && routeSlice.position
+      ? renderMovingMarker(routeSlice.position, viewBox)
+      : "";
 
   // Generate vector room label overlay layer
   const roomLabelsMarkup = graph.nodes
@@ -82,7 +102,21 @@ export function renderMap(svg, graph, route, currentLocationId, destinationId) {
     <g class="room-labels">${roomLabelsMarkup}</g>
     <g class="route-track">${routeMarkup}</g>
     <g class="route-nodes">${routeNodeMarkup}</g>
+    <g class="moving-location">${movingMarkerMarkup}</g>
   `;
+}
+
+function renderMovingMarker({ x, y }, viewBox) {
+  const label = "YOU";
+  const labelWidth = label.length * 5 + 15;
+  const labelX = Math.min(Math.max(x + 13, 8), viewBox.width - labelWidth - 8);
+  const labelY = Math.max(y - 17, 18);
+  return `<g class="map-marker is-start">
+    <circle class="marker-halo" cx="${x}" cy="${y}" r="11"/>
+    <circle class="marker-core" cx="${x}" cy="${y}" r="6.5" fill="#d8f36a"/>
+    <rect class="marker-label" x="${labelX}" y="${labelY - 12}" width="${labelWidth}" height="19" rx="8"/>
+    <text class="marker-label-text" x="${labelX + 7}" y="${labelY + 1}">${label}</text>
+  </g>`;
 }
 
 export function setupMapControls(frame, svg, mapCoordinateSystem) {

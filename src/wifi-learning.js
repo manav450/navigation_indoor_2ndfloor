@@ -4,6 +4,87 @@ export function createWifiLearningState() {
   return { version: 1, samples: [] };
 }
 
+function normalizeWifiLearning(saved) {
+  if (!saved || saved.version !== 1) {
+    return createWifiLearningState();
+  }
+
+  const samples = Array.isArray(saved.samples)
+    ? saved.samples
+        .filter(
+          (sample) =>
+            /^J\d{2}$/.test(sample?.junctionId ?? "") &&
+            typeof sample.capturedAt === "string" &&
+            normalizeWifiScan(sample.scanResults).length > 0,
+        )
+        .map((sample) => ({
+          junctionId: sample.junctionId,
+          capturedAt: sample.capturedAt,
+          scanResults: normalizeWifiScan(sample.scanResults),
+        }))
+    : [];
+  const feedbackSamples = Array.isArray(saved.feedbackSamples)
+    ? saved.feedbackSamples
+        .filter(
+          (sample) =>
+            /^J\d{2}$/.test(sample?.junctionId ?? "") &&
+            typeof sample.capturedAt === "string" &&
+            normalizeWifiScan(sample.scanResults).length > 0,
+        )
+        .map((sample) => ({
+          junctionId: sample.junctionId,
+          capturedAt: sample.capturedAt,
+          scanResults: normalizeWifiScan(sample.scanResults),
+        }))
+    : [];
+  const samplesByKey = new Map();
+  for (const sample of [...samples, ...feedbackSamples]) {
+    samplesByKey.set(
+      `${sample.capturedAt}:${sample.junctionId}`,
+      sample,
+    );
+  }
+
+  return {
+    version: 1,
+    samples: [...samplesByKey.values()],
+  };
+}
+
+export function parseWifiLearningData(rawData) {
+  const parsed = JSON.parse(rawData);
+  const learning = normalizeWifiLearning(parsed);
+  if (!Array.isArray(parsed?.samples) && !Array.isArray(parsed?.feedbackSamples)) {
+    throw new Error("The selected file does not contain Wi-Fi learning samples.");
+  }
+  return learning;
+}
+
+export function mergeWifiLearning(existing, incoming) {
+  const normalizedExisting = normalizeWifiLearning(existing);
+  const normalizedIncoming = normalizeWifiLearning(incoming);
+  const samplesByKey = new Map(
+    normalizedExisting.samples.map((sample) => [
+      `${sample.capturedAt}:${sample.junctionId}`,
+      sample,
+    ]),
+  );
+  for (const sample of normalizedIncoming.samples) {
+    samplesByKey.set(
+      `${sample.capturedAt}:${sample.junctionId}`,
+      sample,
+    );
+  }
+  return {
+    version: 1,
+    samples: [...samplesByKey.values()],
+  };
+}
+
+export function serializeWifiLearning(learning) {
+  return JSON.stringify(normalizeWifiLearning(learning), null, 2);
+}
+
 export function normalizeWifiScan(scanResults) {
   if (!Array.isArray(scanResults)) {
     return [];
@@ -75,50 +156,7 @@ export function loadWifiLearning(storage = globalThis.localStorage) {
     const saved = JSON.parse(
       storage.getItem(WIFI_LEARNING_STORAGE_KEY) || "null",
     );
-    if (!saved || saved.version !== 1) {
-      return createWifiLearningState();
-    }
-
-    const samples = Array.isArray(saved.samples)
-      ? saved.samples
-          .filter(
-            (sample) =>
-              /^J\d{2}$/.test(sample?.junctionId ?? "") &&
-              typeof sample.capturedAt === "string" &&
-              normalizeWifiScan(sample.scanResults).length > 0,
-          )
-          .map((sample) => ({
-            junctionId: sample.junctionId,
-            capturedAt: sample.capturedAt,
-            scanResults: normalizeWifiScan(sample.scanResults),
-          }))
-      : [];
-    const feedbackSamples = Array.isArray(saved.feedbackSamples)
-      ? saved.feedbackSamples
-          .filter(
-            (sample) =>
-              /^J\d{2}$/.test(sample?.junctionId ?? "") &&
-              typeof sample.capturedAt === "string" &&
-              normalizeWifiScan(sample.scanResults).length > 0,
-          )
-          .map((sample) => ({
-            junctionId: sample.junctionId,
-            capturedAt: sample.capturedAt,
-            scanResults: normalizeWifiScan(sample.scanResults),
-          }))
-      : [];
-    const samplesByKey = new Map();
-    for (const sample of [...samples, ...feedbackSamples]) {
-      samplesByKey.set(
-        `${sample.capturedAt}:${sample.junctionId}`,
-        sample,
-      );
-    }
-
-    return {
-      version: 1,
-      samples: [...samplesByKey.values()],
-    };
+    return normalizeWifiLearning(saved);
   } catch (error) {
     console.warn("Could not read the saved Wi-Fi learning data.", error);
     return createWifiLearningState();
