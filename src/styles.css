@@ -389,16 +389,6 @@ select:focus-visible {
   margin: 0;
 }
 
-.wifi-learning-import {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 .wifi-training-progress {
   margin: 8px 0 0;
   color: #475569;

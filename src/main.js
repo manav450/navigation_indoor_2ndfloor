@@ -8,6 +8,7 @@ import {
 import { CheckpointPositioningProvider } from "./positioning.js";
 import { loadSavedState, saveState } from "./storage.js";
 import { renderMap, setupMapControls } from "./map.js";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import {
   getWifiMatchCandidate,
   getWifiScanResults,
@@ -20,9 +21,7 @@ import {
   createWifiLearningState,
   getWifiTrainingProgress,
   loadWifiLearning,
-  mergeWifiLearning,
   normalizeWifiScan,
-  parseWifiLearningData,
   saveWifiLearning,
   serializeWifiLearning,
 } from "./wifi-learning.js";
@@ -33,7 +32,6 @@ import {
   sliceRouteAtDistance,
 } from "./step-navigation.js";
 import brandLogoUrl from "./assets/vaidyamritam-navigo-logo.png";
-import { registerPlugin } from "@capacitor/core";
 import "./styles.css";
 
 const app = document.querySelector("#app");
@@ -787,10 +785,6 @@ function renderSetupPage(current, destination, status, destinationLabel, confirm
             <button class="button button-quiet" type="button" data-action="export-wifi-learning" ${wifiLearning.samples.length ? "" : "disabled"}>
               Export learned data
             </button>
-            <label class="button button-quiet" for="wifi-learning-import">
-              Import learned data
-            </label>
-            <input id="wifi-learning-import" class="wifi-learning-import" type="file" accept=".json,application/json" />
           </div>
           <p class="wifi-tracking-status" data-wifi-tracking-status role="status" aria-live="polite">${escapeHtml(wifiTrackingStatus)}</p>
           <pre id="wifi-scan-debug" style="max-height: 180px; overflow: auto; font-size: 11px; background: #f4f5f7; padding: 8px; border-radius: 6px; margin-top: 8px;" ${wifiScanDebugOutput ? "" : "hidden"}>${escapeHtml(wifiScanDebugOutput)}</pre>
@@ -1363,21 +1357,38 @@ function clearWifiLearning() {
   renderApp();
 }
 
-function exportWifiLearning() {
+async function exportWifiLearning() {
   if (!wifiLearning.samples.length) {
     showToast("There are no learned Wi-Fi scans to export.");
     return;
   }
 
+  const json = serializeWifiLearning(wifiLearning);
+  const date = new Date().toISOString().slice(0, 10);
+  const filename = `wayfinder-wifi-learning-${date}.json`;
+  if (
+    Capacitor.isNativePlatform() &&
+    Capacitor.getPlatform() === "android"
+  ) {
+    try {
+      await shareOrCopyWifiLearning(json, filename);
+    } catch (error) {
+      console.error("Could not share or copy learned Wi-Fi scans.", error);
+      showToast(
+        `Could not share or copy learned Wi-Fi scans: ${error?.message || String(error)}`,
+      );
+    }
+    return;
+  }
+
   try {
-    const blob = new Blob([serializeWifiLearning(wifiLearning)], {
+    const blob = new Blob([json], {
       type: "application/json",
     });
     const downloadUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    const date = new Date().toISOString().slice(0, 10);
     link.href = downloadUrl;
-    link.download = `wayfinder-wifi-learning-${date}.json`;
+    link.download = filename;
     link.click();
     URL.revokeObjectURL(downloadUrl);
     showToast(
@@ -1389,31 +1400,63 @@ function exportWifiLearning() {
   }
 }
 
-async function importWifiLearning(file) {
-  if (!file) {
-    return;
-  }
+async function shareOrCopyWifiLearning(json, filename) {
   try {
-    const incoming = parseWifiLearningData(await file.text());
-    if (!incoming.samples.length) {
-      throw new Error("The selected file contains no usable Wi-Fi scans.");
+    const file = new File([json], filename, { type: "application/json" });
+    const shareData = { files: [file], title: filename };
+    if (
+      typeof navigator.share === "function" &&
+      (typeof navigator.canShare !== "function" ||
+        navigator.canShare(shareData))
+    ) {
+      await navigator.share(shareData);
+      showToast(`Shared ${filename}.`);
+      return;
     }
-    const nextState = mergeWifiLearning(wifiLearning, incoming);
-    const addedCount =
-      nextState.samples.length - wifiLearning.samples.length;
-    if (!persistWifiLearning(nextState)) {
-      throw new Error("Could not save the imported scans on this device.");
-    }
-    setWifiTrackingStatus(
-      `Imported ${addedCount} new learned Wi-Fi scan${addedCount === 1 ? "" : "s"}; duplicates were skipped.`,
-    );
-    showToast(
-      `Imported ${addedCount} new learned Wi-Fi scan${addedCount === 1 ? "" : "s"}.`,
-    );
-    renderApp();
   } catch (error) {
-    console.error("Could not import learned Wi-Fi scans.", error);
-    showToast(`Could not import Wi-Fi scans: ${error.message}`);
+    if (error?.name === "AbortError") {
+      return;
+    }
+    console.warn("Could not open the native share sheet; copying instead.", error);
+  }
+
+  await copyTextToClipboard(json);
+  showToast(
+    `Copied learned data to the clipboard. Paste it into a file named ${filename}.`,
+  );
+}
+
+async function copyTextToClipboard(text) {
+  let clipboardError = null;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch (error) {
+    clipboardError = error;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.append(textarea);
+  let copied = false;
+  try {
+    textarea.select();
+    copied =
+      typeof document.execCommand === "function" &&
+      document.execCommand("copy");
+  } finally {
+    textarea.remove();
+  }
+  if (!copied) {
+    const reason = clipboardError?.message
+      ? ` ${clipboardError.message}`
+      : "";
+    throw new Error(`Clipboard access is unavailable.${reason}`);
   }
 }
 
@@ -1566,7 +1609,7 @@ document.addEventListener("click", (event) => {
   } else if (action === "confirm-clear-wifi-learning") {
     clearWifiLearning();
   } else if (action === "export-wifi-learning") {
-    exportWifiLearning();
+    void exportWifiLearning();
   } else if (action === "toggle-wifi-tracking") {
     toggleWifiTracking();
   } else if (action === "manual-location") {
@@ -1638,12 +1681,6 @@ document.addEventListener("input", (event) => {
 });
 
 document.addEventListener("change", async (event) => {
-  if (event.target.id === "wifi-learning-import") {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    await importWifiLearning(file);
-    return;
-  }
   if (event.target.id !== "qr-image-input" || !event.target.files?.[0]) {
     return;
   }
