@@ -133,6 +133,17 @@ test("the next route junction is selected using the live step position", () => {
 
   assert.equal(next.id, "J02");
   assert.ok(Math.abs(next.distanceFromPositionM - 0.3) < 1e-10);
+
+  const afterJ02 = findNextRouteJunction(
+    geometry,
+    [
+      { id: "J01", type: "junction", mapCoordinates: { x: 0, y: 0 } },
+      { id: "J02", type: "junction", mapCoordinates: { x: 10, y: 0 } },
+      { id: "J03", type: "junction", mapCoordinates: { x: 20, y: 0 } },
+    ],
+    1.1,
+  );
+  assert.equal(afterJ02.id, "J03");
 });
 
 test("the map draws the remaining route from the moving position", () => {

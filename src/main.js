@@ -401,10 +401,9 @@ async function scanWifiForLocation(isContinuous = false) {
           );
         }
       } else {
-        wifiMatchStabilizer.reset();
         setWifiTrackingStatus(
           expectedJunction
-            ? `Step position active. Waiting for a confident Wi-Fi match to next junction ${displayNodeId(expectedJunction)}.`
+            ? `Step position active. Looking for a confident scan at next junction ${displayNodeId(expectedJunction)}.`
             : "Step position active. No upcoming junction is close enough to snap yet.",
         );
         setWifiScanDebugOutput(
@@ -1104,7 +1103,7 @@ function openHelp() {
       </div>
       <div>
         <span>4</span>
-        <p>As you walk, <strong>start Wi-Fi tracking</strong> to scan about every 10 seconds while the app is in the foreground. A confident match can snap the active route to the next junction within 10 m; weak or ambiguous scans do not interrupt navigation. Outside navigation, confirm or correct suggestions to add fresh mobile training samples. QR scans confirm an exact checkpoint.</p>
+        <p>As you walk, <strong>start Wi-Fi tracking</strong> to scan about every 10 seconds while the app is in the foreground. A single fresh, confident scan can snap the active route immediately to the next junction within 10 m; weak or ambiguous scans do not interrupt navigation. Outside navigation, confirm or correct suggestions to add fresh mobile training samples. QR scans confirm an exact checkpoint.</p>
       </div>
       <div>
         <span>5</span>

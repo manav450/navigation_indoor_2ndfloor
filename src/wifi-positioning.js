@@ -5,9 +5,6 @@ const MIN_MATCH_MARGIN_DB = 4;
 const REQUIRED_CONSECUTIVE_MATCHES = 2;
 const MIN_AUTO_SNAP_ACCESS_POINTS = 1;
 const MIN_WIFI_SIGNAL_DBM = -85;
-const SCAN_AVERAGE_WINDOW = 3;
-const MAX_SCAN_HISTORY_AGE_MS = 30_000;
-const recentScans = [];
 
 function average(values) {
   const validValues = values.filter(Number.isFinite);
@@ -87,15 +84,7 @@ function getNearbyJunctionIds(options) {
   return nearbyJunctionIds.size ? nearbyJunctionIds : null;
 }
 
-function getAveragedCurrentScan(scanResults) {
-  const now = Date.now();
-  while (
-    recentScans.length &&
-    now - recentScans[0].capturedAt > MAX_SCAN_HISTORY_AGE_MS
-  ) {
-    recentScans.shift();
-  }
-
+function getCurrentScan(scanResults) {
   const currentScan = new Map();
   for (const result of Array.isArray(scanResults) ? scanResults : []) {
     const bssid =
@@ -111,24 +100,7 @@ function getAveragedCurrentScan(scanResults) {
   const usableCurrentScan = new Map(
     [...currentScan].filter(([, rssi]) => rssi >= MIN_WIFI_SIGNAL_DBM),
   );
-  if (!usableCurrentScan.size) {
-    recentScans.length = 0;
-    return [];
-  }
-
-  recentScans.push({ capturedAt: now, readings: usableCurrentScan });
-  if (recentScans.length > SCAN_AVERAGE_WINDOW) {
-    recentScans.shift();
-  }
-
-  return [...usableCurrentScan.keys()].map((bssid) => ({
-    bssid,
-    rssi: average(
-      recentScans
-        .map((scan) => scan.readings.get(bssid))
-        .filter(Number.isFinite),
-    ),
-  }));
+  return [...usableCurrentScan].map(([bssid, rssi]) => ({ bssid, rssi }));
 }
 
 export class WifiMatchStabilizer {
@@ -175,7 +147,7 @@ export class WifiMatchStabilizer {
 
 export function matchWifiFingerprint(scanResults, fingerprints, options) {
   const scanByBssid = new Map();
-  for (const result of getAveragedCurrentScan(scanResults)) {
+  for (const result of getCurrentScan(scanResults)) {
     scanByBssid.set(result.bssid, result.rssi);
   }
 

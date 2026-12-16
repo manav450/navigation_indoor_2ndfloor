@@ -136,7 +136,7 @@ test("active navigation snaps only to a confident match for the nearby next junc
   );
   assert.equal(
     isConfidentMatchForNextJunction(
-      { ...match, junctionId: "J03" },
+      { ...match, junctionId: "J01" },
       expected,
     ),
     false,
@@ -281,6 +281,34 @@ test("a scan with no calibrated routers does not identify a location", () => {
     status: "unmatched",
     reason: "insufficient-overlap",
   });
+});
+
+test("each scan matches independently and ignores signals below -85 dBm", () => {
+  const singleRouterFingerprints = [
+    {
+      junctionId: "J01",
+      accessPoints: [{ bssid: "AA:BB:CC:DD:EE:01", samples: [-60] }],
+    },
+  ];
+  const bssid = "AA:BB:CC:DD:EE:01";
+
+  assert.equal(
+    matchWifiFingerprint([{ bssid, rssi: -60 }], singleRouterFingerprints)
+      .status,
+    "matched",
+  );
+  assert.deepEqual(
+    matchWifiFingerprint([{ bssid, rssi: -80 }], singleRouterFingerprints),
+    {
+      status: "unmatched",
+      reason: "weak-match",
+      best: { junctionId: "J01", scoreDb: 20, matchedAccessPoints: 1 },
+    },
+  );
+  assert.deepEqual(
+    matchWifiFingerprint([{ bssid, rssi: -86 }], singleRouterFingerprints),
+    { status: "unmatched", reason: "insufficient-overlap" },
+  );
 });
 
 test("similar RSSI matches are rejected as ambiguous", () => {
