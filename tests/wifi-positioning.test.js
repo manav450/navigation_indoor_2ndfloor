@@ -3,31 +3,86 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { CheckpointPositioningProvider } from "../src/positioning.js";
 import {
+  DEFAULT_WIFI_FINGERPRINTS,
   getWifiMatchCandidate,
   getWifiScanResults,
   isConfidentMatchForNextJunction,
   matchWifiFingerprint,
   WifiMatchStabilizer,
 } from "../src/wifi-positioning.js";
+import { buildWifiFingerprints } from "../src/wifi-learning.js";
 
-const { fingerprints } = JSON.parse(
-  await readFile(new URL("../src/data/wifi-fingerprints.json", import.meta.url), "utf8"),
+const defaultTraining = JSON.parse(
+  await readFile(
+    new URL("../src/data/wifi-default-training.json", import.meta.url),
+    "utf8",
+  ),
 );
+const graph = JSON.parse(
+  await readFile(
+    new URL("../src/data/hospital-second-floor.json", import.meta.url),
+    "utf8",
+  ),
+);
+const fingerprints = DEFAULT_WIFI_FINGERPRINTS;
+const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
+const metersPerMapUnitX =
+  (graph.walkablePathMask.metersPerPixel * graph.walkablePathMask.width) /
+  graph.mapCoordinateSystem.width;
+const metersPerMapUnitY =
+  (graph.walkablePathMask.metersPerPixel * graph.walkablePathMask.height) /
+  graph.mapCoordinateSystem.height;
 
 function scanAt(junctionId, sampleIndex = 0) {
-  const fingerprint = fingerprints.find((entry) => entry.junctionId === junctionId);
-  return fingerprint.accessPoints.map((accessPoint) => ({
-    bssid: accessPoint.bssid,
-    rssi: accessPoint.samples[sampleIndex],
-  }));
+  return (
+    defaultTraining.samples.filter((sample) => sample.junctionId === junctionId)[
+      sampleIndex
+    ]?.scanResults ?? []
+  );
 }
 
-test("Wi-Fi fingerprints cover all junction IDs and preserve missing calibration", () => {
-  assert.equal(fingerprints.length, 22);
+function matchOptionsAt(junctionId) {
+  return {
+    currentPosition: nodesById.get(junctionId).mapCoordinates,
+    junctions: graph.nodes,
+    metersPerMapUnitX,
+    metersPerMapUnitY,
+    radiusM: 10,
+  };
+}
+
+test("default Wi-Fi training contains 90 scans across 18 junctions", () => {
+  assert.equal(defaultTraining.samples.length, 90);
+  assert.equal(fingerprints.length, 18);
+  const sampleCounts = new Map();
+  for (const sample of defaultTraining.samples) {
+    sampleCounts.set(
+      sample.junctionId,
+      (sampleCounts.get(sample.junctionId) ?? 0) + 1,
+    );
+  }
+  assert.ok([...sampleCounts.values()].every((count) => count === 5));
   assert.deepEqual(
-    fingerprints.filter((entry) => entry.accessPoints.length === 0).map((entry) => entry.junctionId),
-    ["J07", "J14", "J17", "J18", "J19", "J20"],
+    graph.nodes
+      .filter(
+        (node) =>
+          node.type === "junction" && !sampleCounts.has(node.id),
+      )
+      .map((node) => node.id),
+    ["J07", "J14", "J17", "J19"],
   );
+});
+
+test("default Wi-Fi fingerprints are available without passing a dataset", () => {
+  const sample = defaultTraining.samples[0];
+  const match = matchWifiFingerprint(
+    sample.scanResults,
+    undefined,
+    matchOptionsAt(sample.junctionId),
+  );
+
+  assert.equal(match.status, "matched");
+  assert.equal(match.junctionId, sample.junctionId);
 });
 
 test("Wi-Fi scans read the Android scanResults response and retain results compatibility", () => {
@@ -220,11 +275,24 @@ test("one-router matches can be stabilized for live confirmation", () => {
 });
 
 test("a scan matching a calibrated junction updates to that junction", () => {
-  const match = matchWifiFingerprint(scanAt("J01"), fingerprints);
+  const junctionFingerprint = fingerprints.filter(
+    (entry) => entry.junctionId === "J01",
+  );
+  const scan = scanAt("J01");
+  const match = matchWifiFingerprint(scan, junctionFingerprint);
+  const calibratedBssids = new Set(
+    junctionFingerprint[0].accessPoints.map((accessPoint) => accessPoint.bssid),
+  );
 
   assert.equal(match.status, "matched");
   assert.equal(match.junctionId, "J01");
-  assert.equal(match.matchedAccessPoints, 3);
+  assert.equal(
+    match.matchedAccessPoints,
+    scan.filter(
+      (accessPoint) =>
+        accessPoint.rssi >= -85 && calibratedBssids.has(accessPoint.bssid),
+    ).length,
+  );
 });
 
 test("BSSID matching is case-insensitive and ignores unrelated routers", () => {
@@ -234,7 +302,13 @@ test("BSSID matching is case-insensitive and ignores unrelated routers", () => {
   }));
   scan.push({ bssid: "AA:BB:CC:DD:EE:FF", rssi: -50 });
 
-  assert.equal(matchWifiFingerprint(scan, fingerprints).junctionId, "J02");
+  assert.equal(
+    matchWifiFingerprint(
+      scan,
+      fingerprints.filter((entry) => entry.junctionId === "J02"),
+    ).junctionId,
+    "J02",
+  );
 });
 
 test("one matching calibrated router can identify a unique junction", () => {
@@ -313,11 +387,26 @@ test("each scan matches independently and ignores signals below -85 dBm", () => 
 
 test("similar RSSI matches are rejected as ambiguous", () => {
   const scan = [
-    { bssid: "C8:84:8C:22:11:6C", rssi: -70.67 },
-    { bssid: "0C:F4:D5:19:A6:2C", rssi: -74 },
+    { bssid: "AA:BB:CC:DD:EE:01", rssi: -70.67 },
+    { bssid: "AA:BB:CC:DD:EE:02", rssi: -74 },
   ];
 
-  const match = matchWifiFingerprint(scan, fingerprints);
+  const match = matchWifiFingerprint(scan, [
+    {
+      junctionId: "J01",
+      accessPoints: [
+        { bssid: "AA:BB:CC:DD:EE:01", samples: [-70] },
+        { bssid: "AA:BB:CC:DD:EE:02", samples: [-74] },
+      ],
+    },
+    {
+      junctionId: "J02",
+      accessPoints: [
+        { bssid: "AA:BB:CC:DD:EE:01", samples: [-71] },
+        { bssid: "AA:BB:CC:DD:EE:02", samples: [-73] },
+      ],
+    },
+  ]);
 
   assert.equal(match.status, "unmatched");
   assert.equal(match.reason, "ambiguous");
@@ -326,38 +415,39 @@ test("similar RSSI matches are rejected as ambiguous", () => {
 test("large RSSI differences are rejected as a weak match", () => {
   const scan = scanAt("J02").map((entry) => ({ ...entry, rssi: 0 }));
 
-  const match = matchWifiFingerprint(scan, fingerprints);
+  const match = matchWifiFingerprint(
+    scan,
+    fingerprints.filter((entry) => entry.junctionId === "J02"),
+  );
 
   assert.equal(match.status, "unmatched");
   assert.equal(match.reason, "weak-match");
 });
 
-test("leave-one-reading-out calibration never confidently selects the wrong junction", () => {
+test("leave-one-scan-out calibration never confidently selects the wrong junction", () => {
   let acceptedMatches = 0;
 
-  for (const actual of fingerprints.filter((entry) => entry.accessPoints.length)) {
-    for (let sampleIndex = 0; sampleIndex < 3; sampleIndex += 1) {
-      const scan = actual.accessPoints.map((accessPoint) => ({
-        bssid: accessPoint.bssid,
-        rssi: accessPoint.samples[sampleIndex],
-      }));
-      const trainingFingerprints = fingerprints.map((entry) => ({
-        ...entry,
-        accessPoints: entry.accessPoints.map((accessPoint) => ({
-          ...accessPoint,
-          samples: accessPoint.samples.filter((_, index) => index !== sampleIndex),
-        })),
-      }));
-      const match = matchWifiFingerprint(scan, trainingFingerprints);
+  for (const actual of defaultTraining.samples) {
+    const trainingFingerprints = buildWifiFingerprints(
+      [],
+      defaultTraining.samples.filter((sample) => sample !== actual),
+    );
+    const match = matchWifiFingerprint(
+      actual.scanResults,
+      trainingFingerprints,
+      matchOptionsAt(actual.junctionId),
+    );
 
-      if (match.status === "matched") {
-        acceptedMatches += 1;
-        assert.equal(match.junctionId, actual.junctionId);
-      }
+    if (match.status === "matched") {
+      acceptedMatches += 1;
+      assert.equal(match.junctionId, actual.junctionId);
     }
   }
 
-  assert.ok(acceptedMatches >= 35, `only ${acceptedMatches} of 48 calibration scans matched`);
+  assert.ok(
+    acceptedMatches >= 75,
+    `only ${acceptedMatches} of 90 calibration scans matched`,
+  );
 });
 
 test("the positioning provider accepts a Wi-Fi checkpoint update", () => {

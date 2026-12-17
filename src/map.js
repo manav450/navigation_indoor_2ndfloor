@@ -119,24 +119,50 @@ function renderMovingMarker({ x, y }, viewBox) {
   </g>`;
 }
 
-export function setupMapControls(frame, svg, mapCoordinateSystem) {
+export function setupMapControls(
+  frame,
+  svg,
+  mapCoordinateSystem,
+  onViewChange = () => {},
+) {
   const baseViewBox = {
     x: 0,
     y: 0,
     width: mapCoordinateSystem.width,
     height: mapCoordinateSystem.height,
   };
-  const viewport = { ...baseViewBox };
+  const initialViewBox = svg
+    .getAttribute("viewBox")
+    ?.trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  const viewport =
+    initialViewBox?.length === 4 &&
+    initialViewBox.every(Number.isFinite) &&
+    initialViewBox[2] > 0 &&
+    initialViewBox[3] > 0
+      ? {
+          x: initialViewBox[0],
+          y: initialViewBox[1],
+          width: initialViewBox[2],
+          height: initialViewBox[3],
+        }
+      : { ...baseViewBox };
+  const activePointers = new Map();
   let dragging = false;
   let lastPointer = null;
+  let lastPinch = null;
 
   const updateView = () => {
     svg.setAttribute(
       "viewBox",
       `${viewport.x} ${viewport.y} ${viewport.width} ${viewport.height}`,
     );
+    onViewChange({ ...viewport });
   };
   const clamp = () => {
+    viewport.width = Math.min(baseViewBox.width, viewport.width);
+    viewport.height = Math.min(baseViewBox.height, viewport.height);
     viewport.x = Math.min(
       Math.max(baseViewBox.x, viewport.x),
       baseViewBox.x + baseViewBox.width - viewport.width,
@@ -155,18 +181,52 @@ export function setupMapControls(frame, svg, mapCoordinateSystem) {
       viewport.x + ((screenX - bounds.left) / bounds.width) * viewport.width;
     const pointY =
       viewport.y + ((screenY - bounds.top) / bounds.height) * viewport.height;
-    const nextWidth = Math.min(
-      baseViewBox.width,
-      Math.max(baseViewBox.width / 4, viewport.width / factor),
+    const scale = Math.min(
+      baseViewBox.width / viewport.width,
+      baseViewBox.height / viewport.height,
+      Math.max(baseViewBox.width / 4 / viewport.width, 1 / factor),
     );
-    const nextHeight = (nextWidth / baseViewBox.width) * baseViewBox.height;
-    const ratio = nextWidth / viewport.width;
-    viewport.x = pointX - (pointX - viewport.x) * ratio;
-    viewport.y = pointY - (pointY - viewport.y) * ratio;
-    viewport.width = nextWidth;
-    viewport.height = nextHeight;
+    viewport.x = pointX - (pointX - viewport.x) * scale;
+    viewport.y = pointY - (pointY - viewport.y) * scale;
+    viewport.width *= scale;
+    viewport.height *= scale;
     clamp();
     updateView();
+  };
+  const getPinch = () => {
+    const [first, second] = [...activePointers.values()];
+    const deltaX = second.x - first.x;
+    const deltaY = second.y - first.y;
+    return {
+      distance: Math.hypot(deltaX, deltaY),
+      centerX: (first.x + second.x) / 2,
+      centerY: (first.y + second.y) / 2,
+    };
+  };
+  const panBy = (deltaX, deltaY, bounds) => {
+    if (!bounds.width || !bounds.height) {
+      return;
+    }
+    viewport.x -= (deltaX / bounds.width) * viewport.width;
+    viewport.y -= (deltaY / bounds.height) * viewport.height;
+    clamp();
+    updateView();
+  };
+  const finishPointer = (event) => {
+    activePointers.delete(event.pointerId);
+    if (activePointers.size >= 2) {
+      lastPinch = getPinch();
+      dragging = false;
+      lastPointer = null;
+    } else if (activePointers.size === 1) {
+      lastPointer = [...activePointers.values()][0];
+      lastPinch = null;
+      dragging = true;
+    } else {
+      dragging = false;
+      lastPointer = null;
+      lastPinch = null;
+    }
   };
 
   frame.querySelectorAll("[data-map-zoom]").forEach((button) => {
@@ -182,29 +242,58 @@ export function setupMapControls(frame, svg, mapCoordinateSystem) {
   });
 
   svg.addEventListener("pointerdown", (event) => {
-    dragging = true;
-    lastPointer = { x: event.clientX, y: event.clientY };
-    svg.setPointerCapture(event.pointerId);
-  });
-  svg.addEventListener("pointermove", (event) => {
-    if (!dragging || !lastPointer) {
+    if (event.pointerType === "mouse" && event.button !== 0) {
       return;
     }
+    const pointer = { x: event.clientX, y: event.clientY };
+    activePointers.set(event.pointerId, pointer);
+    svg.setPointerCapture(event.pointerId);
+    if (activePointers.size >= 2) {
+      dragging = false;
+      lastPointer = null;
+      lastPinch = getPinch();
+    } else {
+      dragging = true;
+      lastPointer = pointer;
+    }
+  });
+  svg.addEventListener("pointermove", (event) => {
+    if (!activePointers.has(event.pointerId)) {
+      return;
+    }
+    activePointers.set(event.pointerId, {
+      x: event.clientX,
+      y: event.clientY,
+    });
     const bounds = svg.getBoundingClientRect();
-    viewport.x -= ((event.clientX - lastPointer.x) / bounds.width) * viewport.width;
-    viewport.y -= ((event.clientY - lastPointer.y) / bounds.height) * viewport.height;
-    lastPointer = { x: event.clientX, y: event.clientY };
-    clamp();
-    updateView();
+    if (activePointers.size >= 2) {
+      const pinch = getPinch();
+      if (lastPinch?.distance > 0 && pinch.distance > 0) {
+        zoomAt(
+          pinch.distance / lastPinch.distance,
+          pinch.centerX,
+          pinch.centerY,
+        );
+        panBy(
+          pinch.centerX - lastPinch.centerX,
+          pinch.centerY - lastPinch.centerY,
+          bounds,
+        );
+      }
+      lastPinch = pinch;
+      return;
+    }
+    if (dragging && lastPointer) {
+      panBy(
+        event.clientX - lastPointer.x,
+        event.clientY - lastPointer.y,
+        bounds,
+      );
+      lastPointer = { x: event.clientX, y: event.clientY };
+    }
   });
-  svg.addEventListener("pointerup", () => {
-    dragging = false;
-    lastPointer = null;
-  });
-  svg.addEventListener("pointercancel", () => {
-    dragging = false;
-    lastPointer = null;
-  });
+  svg.addEventListener("pointerup", finishPointer);
+  svg.addEventListener("pointercancel", finishPointer);
   svg.addEventListener(
     "wheel",
     (event) => {

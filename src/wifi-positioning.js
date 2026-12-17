@@ -1,3 +1,8 @@
+import defaultWifiTraining from "./data/wifi-default-training.json" with {
+  type: "json",
+};
+import { buildWifiFingerprints } from "./wifi-learning.js";
+
 const MIN_SHARED_ACCESS_POINTS = 1;
 const MAX_MISSING_ACCESS_POINT_PENALTY_DB = 10;
 const MAX_MATCH_SCORE_DB = 15;
@@ -5,6 +10,10 @@ const MIN_MATCH_MARGIN_DB = 4;
 const REQUIRED_CONSECUTIVE_MATCHES = 2;
 const MIN_AUTO_SNAP_ACCESS_POINTS = 1;
 const MIN_WIFI_SIGNAL_DBM = -85;
+export const DEFAULT_WIFI_FINGERPRINTS = buildWifiFingerprints(
+  [],
+  defaultWifiTraining.samples,
+);
 
 function average(values) {
   const validValues = values.filter(Number.isFinite);
@@ -145,7 +154,11 @@ export class WifiMatchStabilizer {
   }
 }
 
-export function matchWifiFingerprint(scanResults, fingerprints, options) {
+export function matchWifiFingerprint(
+  scanResults,
+  fingerprints = DEFAULT_WIFI_FINGERPRINTS,
+  options,
+) {
   const scanByBssid = new Map();
   for (const result of getCurrentScan(scanResults)) {
     scanByBssid.set(result.bssid, result.rssi);

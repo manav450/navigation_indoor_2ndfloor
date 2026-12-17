@@ -10,6 +10,7 @@ import { loadSavedState, saveState } from "./storage.js";
 import { renderMap, setupMapControls } from "./map.js";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import {
+  DEFAULT_WIFI_FINGERPRINTS,
   getWifiMatchCandidate,
   getWifiScanResults,
   isConfidentMatchForNextJunction,
@@ -41,6 +42,10 @@ const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
 const state = loadSavedState(graph);
 const positioning = new CheckpointPositioningProvider();
 let wifiLearning = loadWifiLearning();
+let wifiFingerprints = buildWifiFingerprints(
+  DEFAULT_WIFI_FINGERPRINTS,
+  wifiLearning.samples,
+);
 let stepNavigationStarted = false;
 let activeStepNavigation = null;
 let stepMotionCleanup = null;
@@ -58,6 +63,7 @@ let wifiScanOnResumeRequested = false;
 let wifiTrackingStatus = "Wi-Fi tracking is off.";
 let pendingWifiSuggestion = null;
 const wifiMatchStabilizer = new WifiMatchStabilizer();
+let savedMapViewBox = null;
 const trainingJunctionIds = graph.nodes
   .filter((node) => node.type === "junction")
   .map((node) => node.id);
@@ -349,10 +355,7 @@ async function scanWifiForLocation(isContinuous = false) {
         : undefined;
     const match = matchWifiFingerprint(
       scanResults,
-      buildWifiFingerprints(
-        [],
-        wifiLearning.samples,
-      ),
+      wifiFingerprints,
       matchOptions,
     );
     const learnedScan = normalizeWifiScan(scanResults);
@@ -873,7 +876,7 @@ function renderMapPage(current, destination, route, directions, status, destinat
         <section class="map-column" aria-label="Second floor map">
           <div class="map-card">
             <div class="map-card-top">
-              <div class="map-map-title"><span class="map-compass">${icon("compass")}</span><span>ROUTE MAP · SECOND FLOOR<small>Auto-focused on your path · drag to pan or +/- to zoom</small></span></div>
+              <div class="map-map-title"><span class="map-compass">${icon("compass")}</span><span>ROUTE MAP · SECOND FLOOR<small>Auto-focused initially · drag to pan · pinch or +/- to zoom</small></span></div>
               <div class="map-controls" aria-label="Map controls">
                 <button type="button" data-map-zoom="in" aria-label="Zoom in">+</button>
                 <button type="button" data-map-zoom="out" aria-label="Zoom out">−</button>
@@ -923,6 +926,9 @@ function renderApp() {
   const destination = state.destinationId ? nodesById.get(state.destinationId) : null;
   const showMapPage =
     currentPage === "map" && destination && current.id !== destination.id;
+  if (!showMapPage) {
+    savedMapViewBox = null;
+  }
   const route = destination
     ? findRoute(graph, state.currentLocationId, destination.id)
     : null;
@@ -988,12 +994,22 @@ function renderApp() {
       state.destinationId,
       activeStepNavigation?.progressMeters ?? 0,
     );
+    if (savedMapViewBox) {
+      svg.setAttribute(
+        "viewBox",
+        `${savedMapViewBox.x} ${savedMapViewBox.y} ${savedMapViewBox.width} ${savedMapViewBox.height}`,
+      );
+    } else {
+      focusRouteInSvg(svg);
+    }
     setupMapControls(
       document.querySelector("#map-frame"),
       svg,
       graph.mapCoordinateSystem,
+      (viewBox) => {
+        savedMapViewBox = viewBox;
+      },
     );
-    requestAnimationFrame(() => focusRouteInSvg(svg));
   }
 }
 
@@ -1093,7 +1109,7 @@ function openHelp() {
       </div>
       <div>
         <span>3</span>
-        <p>The <strong>route map</strong> shows your path in glowing green with START and DESTINATION markers. Drag to pan, scroll or press +/- to zoom.</p>
+        <p>The <strong>route map</strong> shows your path in glowing green with START and DESTINATION markers. Drag with one finger to pan; pinch with two fingers or press +/- to zoom.</p>
       </div>
       <div>
         <span>4</span>
@@ -1464,6 +1480,10 @@ function persistWifiLearning(nextState) {
   try {
     saveWifiLearning(nextState);
     wifiLearning = nextState;
+    wifiFingerprints = buildWifiFingerprints(
+      DEFAULT_WIFI_FINGERPRINTS,
+      wifiLearning.samples,
+    );
     return true;
   } catch (error) {
     console.error("Could not save confirmed Wi-Fi scan on this device.", error);
